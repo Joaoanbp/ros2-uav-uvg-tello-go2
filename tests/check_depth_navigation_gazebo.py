@@ -27,7 +27,7 @@ from depth_navigation import Navigator
 from depth_sources import MetricIndoorDepth, GazeboDepth
 from perception_eval import EvaluationRecorder, summarize
 from drone_camera import CAMERAS, CameraStream
-from drone_zigzag import request, move
+from mission import request, move
 
 ROOT = Path(__file__).resolve().parents[1]
 

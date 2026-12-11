@@ -100,6 +100,12 @@ class EvaluationRecorder:
             metadata['file'] = filename
         self._write({'type': 'coverage', 'action': action, **metadata})
 
+    def target(self, target, frame, rgb, view):
+        filename = f'target-{frame:06d}.npz'
+        np.savez_compressed(self.directory / filename,rgb=rgb)
+        self._write({'type':'target', 'frame':frame, 'target':dict(target), 'file':filename,
+                     'drone_pose_xyz':view[0], 'drone_pose_xyzw':view[1], 'intrinsics':view[2]})
+
     def _write(self, event):
         self.events.write(json.dumps(event) + '\n')
         self.events.flush()
@@ -110,11 +116,12 @@ class EvaluationRecorder:
 
 def summarize(directory, *, near_distance=2., miss_margin=.5):
     directory = Path(directory)
-    frames, decisions, stops, coverage = [], [], [], []
+    frames, decisions, stops, coverage, targets = [], [], [], [], []
     with (directory / 'events.jsonl').open(encoding='utf-8') as stream:
         for line in stream:
             event = json.loads(line)
-            {'frame': frames, 'decision': decisions, 'stop': stops, 'coverage': coverage}[event['type']].append(event)
+            {'frame': frames, 'decision': decisions, 'stop': stops, 'coverage': coverage,
+             'target': targets}[event['type']].append(event)
     errors, error_sum, error_count, misses, reference_near, false_near, reference_far, no_return_near, no_return_count, timings = [], 0., 0, 0, 0, 0, 0, 0, 0, []
     for event in frames:
         timings.append(event['processing_seconds'])
@@ -152,7 +159,8 @@ def summarize(directory, *, near_distance=2., miss_margin=.5):
             'estimated_near_on_no_return_pixels': no_return_near,
             'processing_p95_s': float(np.percentile(timings, 95)) if timings else None,
             'localization_drift_m': None, 'localization_status': 'simulator pose only; camera localization not evaluated',
-            'coverage': next((event for event in reversed(coverage) if event['action']=='complete'), None)}
+            'coverage': next((event for event in reversed(coverage) if event['action']=='complete'), None),
+            'targets': [targets[-1]['target']] if targets else []}
 
 
 def main():

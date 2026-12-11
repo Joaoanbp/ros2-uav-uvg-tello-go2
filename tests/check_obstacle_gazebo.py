@@ -19,7 +19,7 @@ from gz.msgs10.pose_pb2 import Pose
 from gz.msgs10.pose_v_pb2 import Pose_V
 from gz.transport13 import Node
 
-from drone_zigzag import request
+from mission import request
 from drone_camera import CameraStream, CAMERAS
 from obstacle_map import ObstacleLayer, ObstacleTracker
 

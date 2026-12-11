@@ -21,11 +21,11 @@ from gz.msgs10.pose_pb2 import Pose
 from gz.msgs10.pose_v_pb2 import Pose_V
 
 from depth_navigation import Navigator, DEPTH_TOPIC
-from drone_zigzag import move, request
+from mission import move, request
 from gazebo_commands import CommandNode
 from perception_eval import EvaluationRecorder
 from roi_plan import plan_polygon, distance_to_segment, region_polygon
-from zigzag_roi import mission_waypoints
+from mission import mission_waypoints
 from yolo_fixture import make_world, ROOT
 from yolo_geometry import YoloKnownPillar, PILLAR_RADIUS
 

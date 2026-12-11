@@ -1,6 +1,6 @@
 # Experimento RGB → profundidade métrica
 
-Com `--depth-source rgb`, o voo cinemático de `zigzag_roi.py` e `drone_zigzag.py` usa a imagem
+Com `--depth-source rgb`, o voo cinemático de `mission.py` usa a imagem
 RGB frontal e o checkpoint **Depth Anything V2 Metric Hypersim Small**. O padrão
 atual é [YOLO com geometria conhecida](yolo-rgb-navigation.md). A
 profundidade sintética do Gazebo só entra no caminho de navegação quando

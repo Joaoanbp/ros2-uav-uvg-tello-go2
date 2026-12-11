@@ -2,6 +2,39 @@
 # Shared one-terminal launcher for ROI missions.
 set -euo pipefail
 
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ "${1:-}" == --draw ]]; then
+  shift
+  if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+    cat <<'HELP'
+Uso: ./scripts/zigzag.sh --draw [--host ENDEREÇO] [--port PORTA] [--no-browser] [opções da missão]
+
+Abre o editor no navegador e executa a missão ao confirmar o perímetro.
+Para usar um celular na mesma rede, passe --host 0.0.0.0.
+HELP
+    exit 0
+  fi
+  editor_args=()
+  mission_args=()
+  while (($#)); do
+    case "$1" in
+      --host|--port)
+        if (($# < 2)); then echo "Falta valor para $1" >&2; exit 2; fi
+        editor_args+=("$1" "$2")
+        shift 2 ;;
+      --no-browser) editor_args+=("$1"); shift ;;
+      --shape|--shape=*|--polygon-json|--polygon-json=*|--draw|--inside)
+        echo "Opção incompatível com --draw: $1" >&2; exit 2 ;;
+      *) mission_args+=("$1"); shift ;;
+    esac
+  done
+  mission_file="${repo_dir}/artifacts/zigzag-desenhado.json"
+  python3 "${repo_dir}/scripts/desenhar_perimetro.py" "${editor_args[@]}" --output "${mission_file}"
+  exec bash "${BASH_SOURCE[0]}" --shape drawn \
+    --polygon-json /workspace/artifacts/zigzag-desenhado.json "${mission_args[@]}"
+fi
+
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   cat <<'HELP'
 Uso: ./scripts/zigzag.sh --shape {circle|star|random|drawn} [opções da missão]
@@ -11,7 +44,7 @@ Exemplo: ./scripts/zigzag.sh --shape circle --altitude 1.6 --radius 5
 Padrão: YOLO + geometria de pilar conhecido, câmeras somente RGB.
 Cobertura adaptativa: acompanha solo observado e permite continuar em outra faixa.
 --coverage-mode fixed mantém a repetição do zigzag nominal.
-Para desenhar o perímetro no navegador, use ./scripts/zigzag-desenhado.sh.
+Para desenhar o perímetro no navegador, use ./scripts/zigzag.sh --draw.
 HELP
   exit 0
 fi
@@ -29,8 +62,6 @@ case "${shape}" in
   circle|star|random|drawn) ;;
   *) echo "Uso: $0 --shape {circle|star|random|drawn} [opções]" >&2; exit 2 ;;
 esac
-
-repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   cat <<HELP

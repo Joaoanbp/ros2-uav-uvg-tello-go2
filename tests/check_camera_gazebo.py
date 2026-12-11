@@ -20,7 +20,7 @@ from gz.msgs10.pose_pb2 import Pose
 from gz.transport13 import Node
 
 from drone_camera import CAMERAS, CameraStream
-from drone_zigzag import request
+from mission import request
 
 
 ROOT = Path(__file__).resolve().parents[1]

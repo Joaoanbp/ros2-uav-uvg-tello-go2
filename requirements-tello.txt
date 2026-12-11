@@ -1,0 +1,9 @@
+# Python 3.10 or 3.11; separate from the Gazebo/Qt environment.
+# Install a CPU or CUDA build of torch/torchvision first (see docs/tello-real.md).
+numpy==1.26.4
+opencv-python==4.10.0.84
+av==13.1.0
+djitellopy==2.5.0
+torch==2.2.2
+torchvision==0.17.2
+ultralytics==8.3.40

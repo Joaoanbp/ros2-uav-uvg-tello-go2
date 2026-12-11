@@ -27,7 +27,7 @@ def capture_scenario(scenario, output):
     os.environ['GZ_PARTITION'] = 'rgb-eval-' + uuid.uuid4().hex
     from depth_navigation import DepthObserver, synchronized_sample, rotation
     from gazebo_commands import CommandNode
-    from drone_zigzag import request
+    from mission import request
     from gz.msgs10.pose_pb2 import Pose
 
     output.mkdir(parents=True, exist_ok=True)

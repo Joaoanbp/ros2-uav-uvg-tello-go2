@@ -11,9 +11,10 @@ from roi_plan import (add_roi_arguments, apply_drawn_mission, distance_to_segmen
                       edges, finite_coordinate, point_inside, region_polygon,
                       validate_polygon)
 from yolo_geometry import PILLAR_HEIGHT, PILLAR_RADIUS
+from target_perception import BLUE_BOX_SIZE
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET_SIZE = (.20, .20, .15)
+TARGET_SIZE = BLUE_BOX_SIZE
 
 
 def target_position(polygon, pillar_center, home=None, *, rng=None):

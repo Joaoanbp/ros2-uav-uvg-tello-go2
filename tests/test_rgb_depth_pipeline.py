@@ -73,7 +73,7 @@ class RGBDepthPipelineTests(unittest.TestCase):
         nav.look, nav.publish = Mock(), Mock()
         nav.observer = SimpleNamespace(rgb_mode=True, source=SimpleNamespace(navigation_ready=False))
         nav.recorder, nav.frame = Mock(), 1
-        with patch('drone_zigzag.move') as move:
+        with patch('mission.move') as move:
             with self.assertRaisesRegex(RuntimeError, 'não aprovada'):
                 nav.go((-3, 0, 1.6), (3, 0, 1.6), 0.)
             move.assert_not_called()

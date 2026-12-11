@@ -2,7 +2,7 @@
 
 Papers about back-and-forth coverage patterns and their use in robotics and UAVs. Links checked on September 25, 2026.
 
-The Tello demo in `scripts/drone_zigzag.py` uses a predefined lawnmower pattern. Full boustrophedon cellular decomposition additionally divides an environment into cells and plans coverage between them, as described in the foundational paper below.
+The Tello demo in `scripts/mission.py` uses a predefined lawnmower pattern. Full boustrophedon cellular decomposition additionally divides an environment into cells and plans coverage between them, as described in the foundational paper below.
 
 | Paper | Year | Relevance and link |
 | --- | --- | --- |

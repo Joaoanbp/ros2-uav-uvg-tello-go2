@@ -22,8 +22,9 @@ general obstacle avoidance, or a Go2 walking controller.
 | Adaptive coverage | Observed ground grid, flexible lane selection and cleanup of missed patches |
 | ROI selection | Circle, star, reproducible irregular polygon, or a polygon drawn in the browser |
 | Small search target | One blue box spawned randomly inside the selected ROI on each launch |
-| Blue-target identification and estimated position | Planned; the box is currently spawn-only |
-| Camera localization and physical Tello SDK flight | Not implemented or validated |
+| Blue-target identification and estimated position | Controlled blue-color detection, calibrated RGB position estimate and a persistent minimap marker |
+| Camera localization and physical autonomous search | Not implemented or validated |
+| Physical Tello connection, front-video/YOLO and short hover tests | Separate hardware test entry point added; offline tests only, aircraft validation pending |
 | Target handoff to Go2 EDU | Planned; no target message or autonomous ground mission yet |
 
 ## Quick start — prepared workspace
@@ -52,7 +53,9 @@ The default world contains:
   are an explicit ranging prior; its position is not supplied to navigation.
 - A blue box, **20 × 20 × 15 cm**, on the floor at a fresh random location. Its
   full footprint stays inside the ROI, clear of the pillar and takeoff point.
-  Its fixture position is not an estimated detection and is not sent to the Go2.
+  It appears on the minimap as a cyan star after two consistent downward RGB
+  detections, with its estimated world X/Y position and a 20 cm uncertainty ring.
+  Its spawn coordinates are not provided to the detector. Go2 handoff remains pending.
 
 The launcher reuses the installed Docker environment; it does not rebuild or
 pull images. Scripts and models are bind-mounted at `/workspace`.
@@ -153,6 +156,11 @@ weights and datasets survive container recreation.
 
 ## Mission commands
 
+The shared Python CLI is `scripts/mission.py`; it supports `--shape rectangle`
+(the default), `circle`, `star`, `random`, and `drawn`. Use `zigzag.sh` for the
+full desktop session, including `--draw` for the browser editor. Combined-world
+commands use `simulation.sh {run,check,demo}` and `demo_mission.py {combined,go2}`.
+
 ### Choose an ROI
 
 ```bash
@@ -167,7 +175,7 @@ independently on every launch.
 For a hand-drawn ROI:
 
 ```bash
-./scripts/zigzag-desenhado.sh
+./scripts/zigzag.sh --draw
 ```
 
 The local editor opens at `http://127.0.0.1:8765/`. Mark vertices in perimeter
@@ -177,7 +185,7 @@ Self-intersecting and degenerate polygons are rejected. The preview, export and
 executor share the same nearest-entry plan.
 
 For a phone on the same trusted network, use
-`./scripts/zigzag-desenhado.sh --host 0.0.0.0` and open the computer's IP on port
+`./scripts/zigzag.sh --draw --host 0.0.0.0` and open the computer's IP on port
 8765. Coordinates are local simulation meters, not GPS.
 
 ### Common options
@@ -213,15 +221,23 @@ individual runs; reusing one overwrites its event log.
 These planning commands use the Python standard library:
 
 ```bash
-python3 scripts/zigzag_roi.py --shape circle --radius 3 \
+python3 scripts/mission.py --shape circle --radius 3 \
   --preview artifacts/circle.svg
-python3 scripts/zigzag_roi.py --shape random --seed 123 --dry-run \
+python3 scripts/mission.py --shape random --seed 123 --dry-run \
   --plan-json artifacts/random-plan.json
 ```
 
 SVGs and JSON contain the nominal guide plan. Sensor observations determine the
 actual adaptive trajectory during execution. Use `--dry-run` or `--preview`
 when exporting without flying; `--plan-json` alone does not disable execution.
+
+## Physical Tello EDU tests
+
+For connection setup, ground camera/YOLO tests, a separate short hover test and
+the distinction between offboard inference and an experimental onboard vision
+module, see [Testing a physical Tello EDU](docs/tello-real.md).
+The SDK program runs on the connected computer. The Gazebo search mission
+cannot be uploaded directly to the aircraft.
 
 ## How perception and coverage work
 
@@ -278,6 +294,21 @@ The live map shows observed ground in green, pending ground in yellow, the
 excluded envelope in gray, obstacle occupancy in red, and the local route in
 purple.
 
+### Search-target marker
+
+The small blue box is detected separately from the YOLO pillar using blue-color
+segmentation, shape and projected-size checks. Two distinct synchronized RGB
+frames must agree on its position before it appears on the minimap. Camera
+calibration, the measured drone pose and the known 15 cm box height estimate its
+XY position in `tello_only/world`. The marker stays on the map after the camera
+looks away. No simulator object pose is read during detection.
+
+This detector is specific to the blue fixture in the controlled scene. The
+20 cm ring is a display allowance, not a calibrated statistical confidence
+bound. With `--evaluation-dir`, target estimates and supporting downward RGB
+frames are saved. The detection does not change the coverage route or send a
+Go2 command.
+
 **Adaptive mode does not enforce the nominal overlap on every flown pass.**
 For repeated nominal lanes, select:
 
@@ -316,6 +347,15 @@ coverage where enabled, return, landing and rejection of missing camera data.
 Results are generated locally under `artifacts/yolo-navigation/` and
 `artifacts/yolo-adaptive/`.
 
+Check RGB target discovery and minimap persistence separately:
+
+```bash
+docker compose -f docker/compose.yaml exec -T -e PYTHONPATH=/workspace/scripts \
+  robotics python3 /workspace/tests/check_target_gazebo.py
+```
+
+This camera-bench check saves its result and image in `artifacts/target-detection/`.
+
 A recorded controlled pillar benchmark used the same 3 m circular ROI and home
 position for both modes, before the blue target was added:
 
@@ -338,10 +378,10 @@ are not versioned.
 | --- | --- | --- |
 | Synthetic-depth baseline | `./scripts/zigzag.sh --shape circle --depth-source gazebo` | Legacy tree world and Gazebo RGB-D comparison |
 | Dense RGB-depth experiment | `--depth-source rgb` | Depth Anything V2 experiment; failed validation and remains blocked from authorizing translation |
-| Combined Tello / Go2 world | `./scripts/run_simulation.sh --headless` | Server for simulator integration experiments |
-| Combined-world checks | `./scripts/check_simulation.sh` | Check both robot models and ArduPilot UDP port 9002 |
-| Kinematic smoke mission | `./scripts/missao_de_teste.sh` | Pause physics, raise Tello to 5 m and move Go2 2 m |
-| Go2 pose demonstration | `scripts/go2_avancar.py --distance 5` inside the container | Move the simulated Go2; does not command a walking controller |
+| Combined Tello / Go2 world | `./scripts/simulation.sh run --headless` | Server for simulator integration experiments |
+| Combined-world checks | `./scripts/simulation.sh check` | Check both robot models and ArduPilot UDP port 9002 |
+| Kinematic smoke mission | `./scripts/simulation.sh demo` | Pause physics, raise Tello to 5 m and move Go2 2 m |
+| Go2 pose demonstration | `scripts/demo_mission.py go2 --distance 5` inside the container | Move the simulated Go2; does not command a walking controller |
 
 The combined world keeps a dynamic Tello approximation and an ArduPilot Gazebo
 plugin using UDP 9002. The model is an integration approximation, not an
@@ -352,7 +392,7 @@ For example, with the combined world running:
 
 ```bash
 docker compose -f docker/compose.yaml exec robotics \
-  python3 /workspace/scripts/go2_avancar.py --distance 5
+  python3 /workspace/scripts/demo_mission.py go2 --distance 5
 ```
 
 ## Limits and next stages
@@ -360,8 +400,9 @@ docker compose -f docker/compose.yaml exec robotics \
 - Obstacle perception is validated for one known, static pillar on a flat floor.
   Unknown objects, wires, vegetation, transparency and moving obstacles require
   additional perception and validation. Missing a detection does not certify free space.
-- The blue box is a scene target only. Its random spawn coordinates are simulator
-  ground truth, not a visual position estimate. Target detection is a separate next step.
+- Blue-target detection uses color, shape and known height. Other blue objects
+  can be ambiguous; a general search-and-rescue target requires a suitable model
+  and separate validation. Random spawn coordinates remain evaluation truth only.
 - Coverage measures geometric camera visibility at the grid resolution. It does
   not certify recognition of a search target in every image or at every location.
 - Localization still uses the simulator pose. Physical Tello video, telemetry,
@@ -389,11 +430,13 @@ docker compose -f docker/compose.yaml exec robotics \
 | Path | Contents |
 | --- | --- |
 | `scripts/roi_plan.py`, `scripts/coverage_plan.py` | Shared ROI, entry and nominal coverage planning |
+| `scripts/mission.py` | Shared mission CLI, preview, JSON export and flight execution |
+| `scripts/demo_mission.py`, `scripts/simulation.sh` | Combined-world demonstrations and simulation commands |
 | `scripts/adaptive_coverage.py` | Ground-visibility grid and useful sweep selection |
-| `scripts/yolo_geometry.py`, `scripts/depth_navigation.py` | RGB ranging, mapping and receding-horizon navigation |
+| `scripts/yolo_geometry.py`, `scripts/depth_navigation.py`, `scripts/target_perception.py` | RGB ranging, mapping, navigation and blue-target localization |
 | `scripts/yolo_fixture.py`, `scripts/prepare_yolo_pillar.py` | RGB-only world, random target and offline detector preparation |
 | `scripts/drone_trajetoria.py`, `scripts/drone_camera.py` | Live dashboard and RGB streams |
-| `scripts/zigzag.sh`, `scripts/zigzag-desenhado.sh` | Desktop mission launchers |
+| `scripts/zigzag.sh` | Desktop mission launcher, including `--draw` |
 | `simulation/`, `docker/`, `tests/`, `web/` | Robot/world models, container, verification and ROI editor |
 | `artifacts/`, `models/`, `code/`, `third_party/` | Local generated outputs and dependencies; ignored by Git |
 

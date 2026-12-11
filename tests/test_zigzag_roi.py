@@ -11,9 +11,9 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from drone_zigzag import fly_waypoints
+from mission import fly_waypoints
 from roi_plan import distance_to_segment, plan_polygon, region_polygon
-from zigzag_roi import mission_waypoints
+from mission import mission_waypoints
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,7 @@ class MissionTests(unittest.TestCase):
                 preview = Path(directory) / f'{shape}.svg'
                 exported = Path(directory) / f'{shape}.json'
                 result = subprocess.run([
-                    sys.executable, '-B', str(ROOT / 'scripts' / 'zigzag_roi.py'),
+                    sys.executable, '-B', str(ROOT / 'scripts' / 'mission.py'),
                     '--shape', shape,
                     '--preview', str(preview), '--plan-json', str(exported),
                     '--center-x', '2', '--center-y', '-1', '--seed', '17',
@@ -50,7 +50,7 @@ class MissionTests(unittest.TestCase):
     def test_invalid_arguments_fail_before_flight(self):
         for args in (['--radius', '-1'], ['--side-overlap', '100'],
                      ['--center-x', 'nan'], ['--footprint-width', '0']):
-            result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/zigzag_roi.py'),
+            result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/mission.py'),
                                      '--shape', 'star', *args],
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 2)
@@ -59,6 +59,9 @@ class MissionTests(unittest.TestCase):
     def test_flight_visits_plan_then_returns_and_lands(self):
         # Stub only Gazebo messages/transport and the motion executor. Verify
         # the actual mission orchestration (including takeoff and home return).
+        # Load NumPy before patch.dict restores sys.modules between shapes.
+        import depth_navigation
+
         modules = {}
         for name in ('gz', 'gz.msgs10', 'gz.msgs10.pose_pb2',
                      'gz.msgs10.world_control_pb2', 'gz.transport13'):
@@ -70,11 +73,11 @@ class MissionTests(unittest.TestCase):
         for shape in ('circle', 'star', 'random'):
             plan = plan_polygon(region_polygon(shape))
             waypoints = mission_waypoints(plan)
-            with patch.dict(sys.modules, modules), patch('drone_zigzag.request') as request, \
-                    patch('drone_zigzag.move', return_value=0.0) as move, \
-                    patch('depth_navigation.Navigator') as navigator, \
+            with patch.dict(sys.modules, modules), patch('mission.request') as request, \
+                    patch('mission.move', return_value=0.0) as move, \
+                    patch.object(depth_navigation, 'Navigator') as navigator, \
                     patch('gazebo_commands.CommandNode'), \
-                    patch('drone_zigzag.time.sleep'), patch('builtins.print'):
+                    patch('mission.time.sleep'), patch('builtins.print'):
                 navigator.return_value.go.side_effect = lambda start, target, yaw, **kw: (target, yaw)
                 fly_waypoints((-7, -5), waypoints)
             # Pausing would freeze camera timestamps and image publication.

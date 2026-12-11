@@ -88,7 +88,7 @@ class DepthTests(unittest.TestCase):
         nav.planner = GridPlanner((-4, 4, -4, 4))
         nav.map = SurfaceMap(1.6)
         nav.look = Mock(side_effect=RuntimeError('No fresh depth'))
-        with patch('drone_zigzag.move') as move:
+        with patch('mission.move') as move:
             with self.assertRaisesRegex(RuntimeError, 'No fresh depth'):
                 nav.go((-3, 0, 1.6), (3, 0, 1.6), 0.)
             move.assert_not_called()

@@ -152,7 +152,7 @@ class CoverageTests(unittest.TestCase):
         nav.map, nav.planner = SimpleNamespace(revision=0), GridPlanner((-4,4,-4,4))
         nav.observer = SimpleNamespace(rgb_mode=False)
         nav.look, nav.publish = Mock(), Mock()
-        with patch('drone_zigzag.move') as move:
+        with patch('mission.move') as move:
             result = nav.go((-3,0,1.6),(3,0,1.6),0.,adaptive=True,interrupt=lambda p: True)
         self.assertEqual(result,((-3,0,1.6),0.))
         move.assert_not_called()

@@ -29,7 +29,7 @@ def capture(output, counts):
     os.environ['GZ_PARTITION'] = 'yolo-capture-' + uuid.uuid4().hex
     from depth_navigation import DepthObserver, synchronized_sample, rotation
     from gazebo_commands import CommandNode
-    from drone_zigzag import request
+    from mission import request
     from gz.msgs10.pose_pb2 import Pose
     output.mkdir(parents=True, exist_ok=True)
     fixture_name = 'training_fixture_' + uuid.uuid4().hex[:8]

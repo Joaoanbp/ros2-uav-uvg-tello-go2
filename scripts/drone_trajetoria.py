@@ -171,7 +171,7 @@ def main():
                     timer.stop()
                     plt.close(fig)
                 return
-            script = 'drone_zigzag.py' if plan is None else 'zigzag_roi.py'
+            script = 'mission.py'
             if args.shape == 'drawn':
                 region_args = ['--polygon-json', str(args.polygon_json)]
             elif plan is None:
@@ -189,7 +189,7 @@ def main():
                     if p and p != '/usr/lib/python3/dist-packages')
             mission = subprocess.Popen([
                 sys.executable, str(Path(__file__).with_name(script)),
-                *([] if plan is None else ['--shape', args.shape]),
+                '--shape', args.shape,
                 "--start-x", str(args.start_x), "--start-y", str(args.start_y),
                 "--side-overlap", str(args.side_overlap),
                 "--footprint-width", str(args.footprint_width),

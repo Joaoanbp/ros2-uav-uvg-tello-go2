@@ -342,6 +342,7 @@ class DepthObserver:
         self.geometry_camera_checked = False
         self.ground_frames = deque(maxlen=8)
         self.ground_intrinsics = self.ground_dimensions = None
+        self.ground_enabled = False
         self.last_sample = None
         subscriptions = [(Image, RGB_TOPIC if self.rgb_mode else DEPTH_TOPIC,
                           self.receive_rgb if self.rgb_mode else self.receive_depth),
@@ -359,6 +360,8 @@ class DepthObserver:
                 raise RuntimeError(f'Falha ao assinar {topic}')
 
     def enable_ground(self):
+        if self.ground_enabled:
+            return
         from gz.msgs10.image_pb2 import Image
         from gz.msgs10.camera_info_pb2 import CameraInfo
         subscriptions = [(Image, '/tello/camera/down/image', self.receive_ground),
@@ -367,6 +370,7 @@ class DepthObserver:
             if not self.node.subscribe(message_type, topic, callback):
                 raise RuntimeError(f'Falha ao assinar {topic}')
         self.subscribed_topics += tuple(topic for _, topic, _ in subscriptions)
+        self.ground_enabled = True
 
     def receive_ground(self, message):
         try:
@@ -467,6 +471,7 @@ class DepthObserver:
         with self.lock:
             after = self.count + 2
         deadline = time.monotonic() + timeout
+        stale_yolo = False
         while time.monotonic() < deadline:
             with self.lock:
                 frames, poses = list(self.frames), list(self.poses)
@@ -508,7 +513,12 @@ class DepthObserver:
                             quality['saturated_fraction'] > .75 or quality['luma_std'] < 5):
                         raise RuntimeError('Imagem YOLO escura, saturada ou sem contraste; drone parado')
                     if time.monotonic()-received > .75:
-                        raise RuntimeError('Observação YOLO atrasada; drone parado')
+                        # Keep holding position and wait for a newer frame. A
+                        # transient inference delay must never authorize motion
+                        # or cause us to retry older frames in this batch.
+                        stale_yolo = True
+                        after = number + 1
+                        break
                     return points, number
                 # Retain the matching reference before inference can evict it
                 # from the transport queue. It is used only by the recorder.
@@ -543,6 +553,8 @@ class DepthObserver:
                                              source=self.source.name)
                 return project_depth(depth, intrinsics, pos, quat), number
             time.sleep(.02)
+        if stale_yolo:
+            raise RuntimeError('Observação YOLO atrasada; nenhuma nova observação válida no prazo; drone parado')
         raise RuntimeError(f'Sem imagem/pose sincronizadas recentes; drone parado. {self.error or ""}')
 
 
@@ -570,12 +582,22 @@ class Navigator:
         self.visits = {}
         self.coverage = None
         self.coverage_selector = None
+        self.target_tracker = None
+        if getattr(self.observer.source, 'geometry_mode', False):
+            from target_perception import BlueBoxTracker
+            self.target_tracker = BlueBoxTracker()
+            self.observer.enable_ground()
         self.publish()
+
+    def set_target_roi(self, polygon):
+        if self.target_tracker is not None:
+            self.target_tracker.polygon = polygon
 
     def enable_coverage(self, plan):
         from adaptive_coverage import CoverageGrid, SweepSelector
         self.coverage = CoverageGrid(plan.polygon, plan.footprint_width)
         self.coverage_selector = SweepSelector(plan, self.coverage)
+        self.set_target_roi(plan.polygon)
         self.observer.enable_ground()
         self.publish()
 
@@ -586,6 +608,7 @@ class Navigator:
                    'route': self.route, 'state': self.state, 'frames': self.frame,
                    'replans': self.replans, 'skipped': self.skipped,
                    'objects': getattr(self.observer.source, 'last_objects', [])}
+        payload['targets'] = self.target_tracker.payload() if self.target_tracker is not None else []
         if self.coverage is not None:
             payload['coverage'] = self.coverage.payload()
         self.publisher.publish(StringMsg(data=json.dumps(payload)))
@@ -622,22 +645,34 @@ class Navigator:
                 # Dense sources provide surface columns, not a known full shape.
                 self.coverage.set_obstacles([(*p, self.map.resolution/math.sqrt(2))
                                               for p in self.map.collision_points()])
+        if getattr(self, 'coverage', None) is not None or getattr(self, 'target_tracker', None) is not None:
             try:
                 view, timestamp, rgb = self.observer.ground_view()
             except RuntimeError as error:
                 if self.recorder is not None:
                     self.recorder.stop(self.frame, position, error)
                 raise
-            gained = self.coverage.observe(*view)
-            if self.recorder is not None:
-                self.recorder.coverage('observation', frame=self.frame, sim_time=timestamp,
-                                       pose_xyz=view[0], pose_xyzw=view[1], intrinsics=view[2],
-                                       gained_cells=gained, summary=self.coverage.summary(), rgb=rgb)
+            if self.coverage is not None:
+                gained = self.coverage.observe(*view)
+                if self.recorder is not None:
+                    self.recorder.coverage('observation', frame=self.frame, sim_time=timestamp,
+                                           pose_xyz=view[0], pose_xyzw=view[1], intrinsics=view[2],
+                                           gained_cells=gained, summary=self.coverage.summary(), rgb=rgb)
+            if self.target_tracker is not None:
+                already_found = self.target_tracker.confirmed is not None
+                updated = self.target_tracker.observe(rgb,view[2],view[0],view[1],timestamp)
+                if updated:
+                    target = self.target_tracker.confirmed
+                    if not already_found:
+                        x, y, _ = target['position_xyz']
+                        print(f'Blue target found in RGB: X={x:.2f} m, Y={y:.2f} m ({target["frame_id"]})', flush=True)
+                    if self.recorder is not None:
+                        self.recorder.target(target, self.frame, rgb, view)
         self.publish()
 
 
     def go(self, start, goal, yaw, *, adaptive=False, interrupt=None):
-        from drone_zigzag import move
+        from mission import move
         position = tuple(start)
         deadline = time.monotonic() + 180
         detouring = False
@@ -718,7 +753,7 @@ class Navigator:
 
     def _cover(self, position, yaw):
         """Sweep only pending ground, allowing a bypass to finish on later lanes."""
-        from drone_zigzag import move
+        from mission import move
         selector, grid = self.coverage_selector, self.coverage
         self.look(position, yaw)
         tasks, no_progress = 0, 0
@@ -769,6 +804,8 @@ class PerceptionLayer:
     """Dashboard reads the mission's observed map, never Gazebo scene geometry."""
     def __init__(self, ax, transform, node):
         from gz.msgs10.stringmsg_pb2 import StringMsg
+        from matplotlib.patches import Circle
+        self.node = node  # Retain the transport subscription for the layer lifetime.
         self.lock = threading.Lock()
         self.latest = None
         self.received = None
@@ -782,6 +819,16 @@ class PerceptionLayer:
                                   transform=transform, label='Solo ainda pendente')
         self.excluded = ax.scatter([], [], s=12, marker='x', c='dimgray', alpha=.5,
                                    transform=transform, label='Envoltória excluída')
+        self.target = ax.scatter([], [], s=200, marker='*', c='deepskyblue', edgecolors='black',
+                                linewidths=1.2, transform=transform, zorder=12,
+                                label='Alvo encontrado', visible=False)
+        self.target_uncertainty = Circle((0,0),.2,facecolor='deepskyblue',edgecolor='dodgerblue',
+                                         alpha=.18,transform=transform,zorder=9,visible=False)
+        ax.add_patch(self.target_uncertainty)
+        self.target_label = ax.annotate('',xy=(0,0),xycoords=transform,xytext=(12,12),
+                                        textcoords='offset points',fontsize=8,zorder=13,
+                                        bbox={'facecolor':'white','alpha':.9,'edgecolor':'dodgerblue'},
+                                        visible=False)
         self.status = ax.text(.02, .96, 'Mapa vazio — aguardando percepção', va='top',
                               transform=ax.transAxes, fontsize=8)
         if not node.subscribe(StringMsg, MAP_TOPIC, self.receive):
@@ -809,6 +856,17 @@ class PerceptionLayer:
         coverage = data.get('coverage')
         for artist, key in ((self.covered, 'observed'), (self.pending, 'pending'), (self.excluded, 'excluded')):
             artist.set_offsets(np.asarray(coverage[key] if coverage else []).reshape(-1,2))
+        targets = data.get('targets',[])
+        for artist in (self.target,self.target_label,self.target_uncertainty):
+            artist.set_visible(bool(targets))
+        if targets:
+            target = targets[0]
+            x, y, _ = target['position_xyz']
+            self.target.set_offsets([[x,y]])
+            self.target_label.xy = (x,y)
+            self.target_label.set_text(f"Alvo encontrado\nX {x:.2f} m · Y {y:.2f} m")
+            self.target_uncertainty.center = (x,y)
+            self.target_uncertainty.set_radius(target['uncertainty_m'])
         age = time.monotonic() - received
         source = ('YOLO + geometria RGB — pilar conhecido' if data['source'] == 'rgb_yolo_known_pillar'
                   else 'RGB estimado' if data['source'].startswith('rgb_') else 'Gazebo depth — linha de base')

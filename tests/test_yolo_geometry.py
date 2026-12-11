@@ -88,6 +88,42 @@ class YoloGeometryTests(unittest.TestCase):
                     observer.recorder.record_geometry.assert_called_once()
                     observer.recorder.record.assert_not_called()
 
+    def test_delayed_inference_retries_fresh_frame_but_persistent_delay_stops(self):
+        for persistent_delay in (False, True):
+            with self.subTest(persistent_delay=persistent_delay):
+                clock = [0.]
+                observer = object.__new__(DepthObserver)
+                observer.lock, observer.count = threading.Lock(), 0
+                observer.frames = deque(maxlen=4)
+                observer.poses = deque([(1., (0,0,1.6), (0,0,0,1))])
+                observer.intrinsics, observer.dimensions = self.calibration, (8,8)
+                observer.geometry_camera_checked = True
+                observer.recorder = None
+                observer.error = None
+                rgb = np.arange(8*8*3, dtype=np.uint8).reshape(8,8,3)+20
+                points = np.array([[2.,0.,1.6]])
+                calls = []
+                def infer(*args):
+                    calls.append(observer.last_frame)
+                    clock[0] += .8 if persistent_delay or len(calls) == 1 else .1
+                    return points
+                observer.source = SimpleNamespace(geometry_mode=True, observe_rgb=infer)
+                def feed(delay):
+                    clock[0] += delay
+                    observer.count += 1
+                    observer.frames.append((observer.count, 1., clock[0], rgb))
+                with patch('depth_navigation.time.monotonic', side_effect=lambda: clock[0]), \
+                        patch('depth_navigation.time.sleep', side_effect=feed):
+                    if persistent_delay:
+                        with self.assertRaisesRegex(RuntimeError, 'YOLO atrasada'):
+                            observer.observe((0,0,1.6), 0., timeout=2.)
+                        self.assertLess(clock[0], 3.)
+                    else:
+                        observed, number = observer.observe((0,0,1.6), 0., timeout=2.)
+                        np.testing.assert_array_equal(observed, points)
+                        self.assertEqual(number, 3)
+                        self.assertEqual(calls, [2,3])
+
     def test_clipped_view_reuses_only_a_matching_existing_static_map(self):
         anchor_box = cylinder_bbox((0,0), self.calibration, (-4,0,1.6), (0,0,0,1))
         anchor = estimate_cylinder(anchor_box, self.calibration, (-4,0,1.6), (0,0,0,1), (480,640))

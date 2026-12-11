@@ -38,7 +38,7 @@ class DrawnMissionTests(unittest.TestCase):
             save_mission(destination, mission)
             preview = Path(directory) / 'preview.svg'
             result = subprocess.run([
-                sys.executable, '-B', str(ROOT / 'scripts' / 'zigzag_roi.py'),
+                sys.executable, '-B', str(ROOT / 'scripts' / 'mission.py'),
                 '--shape', 'drawn',
                 '--polygon-json', str(destination), '--preview', str(preview),
             ], capture_output=True, text=True)

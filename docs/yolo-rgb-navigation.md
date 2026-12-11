@@ -30,9 +30,23 @@ ocupação estimada, rota A* e trajetória executada.
 O lançador também coloca uma caixa azul de 20 × 20 × 15 cm no chão, em uma
 posição aleatória dentro da ROI, sem sobrepor o pilar nem a base. A posição
 muda a cada lançamento, independentemente da semente do polígono. A caixa é
-somente um alvo de cena: sua identificação, estimativa visual de posição e
-envio ao Go2 ainda não foram implementados. O fixture de treinamento não inclui
-essa caixa.
+detectada por cor azul, formato e tamanho projetado na imagem inferior RGB,
+separadamente do YOLO do pilar. Duas observações sincronizadas e consistentes
+confirmam o alvo. Só então aparece uma estrela ciano no minimapa, com X/Y
+estimados no referencial `tello_only/world`; ela permanece após sair da imagem.
+A projeção usa calibração, pose do drone e a altura conhecida de 15 cm da caixa,
+sem consultar sua pose no simulador. O círculo de 20 cm é uma margem de exibição,
+não uma incerteza estatística calibrada. O registro salva a estimativa e RGB de
+apoio. O fixture de treinamento do pilar não inclui a caixa, e o envio ao Go2
+continua pendente.
+
+O teste `tests/check_target_gazebo.py` verifica alvo inicialmente oculto,
+confirmação por RGB, posição estimada, marcador no minimapa e persistência
+após sair do campo de visão. O voo gráfico completo também passou: nove
+observações do alvo, erro XY de 3,8 cm nesta execução, oito trechos úteis,
+zero células requeridas pendentes, retorno e pouso. O alvo foi marcado em
+aproximadamente `(-0,83, 0,12)` no referencial do mundo. RGB e estimativas ficam
+em `artifacts/target-live/`; a suíte atual passou com 76 testes no contêiner.
 
 ## Cobertura adaptativa
 

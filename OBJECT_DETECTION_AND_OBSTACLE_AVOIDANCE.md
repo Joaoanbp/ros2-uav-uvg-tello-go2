@@ -1,6 +1,6 @@
 # Object detection, obstacle avoidance, and trajectory changes
 
-This document describes the algorithms **currently implemented** for the simulated Tello mission. The relevant code is in [`scripts/depth_navigation.py`](scripts/depth_navigation.py), [`scripts/drone_zigzag.py`](scripts/drone_zigzag.py), and the mission planners in [`scripts/coverage_plan.py`](scripts/coverage_plan.py) and [`scripts/roi_plan.py`](scripts/roi_plan.py).
+This document describes the algorithms **currently implemented** for the simulated Tello mission. The relevant code is in [`scripts/depth_navigation.py`](scripts/depth_navigation.py), [`scripts/mission.py`](scripts/mission.py), and the mission planners in [`scripts/coverage_plan.py`](scripts/coverage_plan.py) and [`scripts/roi_plan.py`](scripts/roi_plan.py).
 
 The mission CLI now defaults to YOLO with known-size metric geometry in an
 RGB-only controlled world; see the [YOLO guide](docs/yolo-rgb-navigation.md).
@@ -20,8 +20,10 @@ ROI. Coverage excludes the estimated obstacle envelope separately and does not
 count it as observed ground.
 
 The launcher also spawns a small blue box at a random point inside the ROI.
-It is currently a scene target only; identification, visual position estimation
-and Go2 handoff are future work. The remaining sections describe the legacy
+A separate color/shape detector confirms it from two downward RGB observations,
+estimates its XY position using calibration and known height, and publishes a
+persistent minimap marker. Simulator target poses are not inputs. Go2 handoff
+remains future work. The remaining sections describe the legacy
 synthetic-depth pipeline and its fixed-lane behavior. For the current RGB
 implementation and measured results, use the [YOLO guide](docs/yolo-rgb-navigation.md).
 
@@ -50,6 +52,6 @@ The mission planner first creates the intended coverage waypoints. For the recta
 
 When an obstacle blocks a leg, the navigator computes a detour from the drone's current position to a clear point farther along that same leg. It follows the detour, rejoins the original leg after the obstruction, and continues the remaining waypoints. If new measurements block the detour, it replans from the current position. This can happen several times while the object comes into view.
 
-The drone executes each segment as a sequence of movements of **at most 18 cm**. It rotates to face the intended movement, observes the scene, checks the next step, and advances. In this simulation, [`move()`](scripts/drone_zigzag.py) interpolates position and yaw with a smoothstep curve and sends Gazebo `set_pose` requests at about 20 steps per second. This is **kinematic pose control**, not a physical flight controller or a dynamics-based collision response. The live panel displays the measured flight trail, observed surface voxels, and current local route.
+The drone executes each segment as a sequence of movements of **at most 18 cm**. It rotates to face the intended movement, observes the scene, checks the next step, and advances. In this simulation, [`move()`](scripts/mission.py) interpolates position and yaw with a smoothstep curve and sends Gazebo `set_pose` requests at about 20 steps per second. This is **kinematic pose control**, not a physical flight controller or a dynamics-based collision response. The live panel displays the measured flight trail, observed surface voxels, and current local route.
 
 If depth or pose data are stale or invalid, or if the safety margin is already occupied, the navigator stops translation and reports an error. An inaccessible intermediate waypoint is marked skipped; if the return-home point is inaccessible, the mission does not automatically descend. The map retains old surface voxels, so moving obstacles are not yet handled reliably. A detour can leave parts of the originally intended coverage unflown.
