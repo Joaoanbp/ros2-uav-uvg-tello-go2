@@ -12,10 +12,11 @@ import time
 
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.transforms import Affine2D
+from gz.msgs10.navsat_pb2 import NavSat
 from gz.msgs10.pose_v_pb2 import Pose_V
 from gz.transport13 import Node
 from coverage_plan import add_coverage_arguments, coverage_lanes, coverage_summary, finite_coordinate
-from roi_plan import add_roi_arguments, apply_drawn_mission, plan_from_args, plan_summary
+from roi_plan import add_roi_arguments, apply_drawn_mission, gps_origin, plan_from_args, plan_summary
 from check_graphics import configure_live_plot
 from drone_camera import CameraPanel
 from depth_navigation import PerceptionLayer, message_prototypes
@@ -62,8 +63,24 @@ def main():
                 with lock:
                     pending.append((pose.position.x, pose.position.y, pose.position.z))
 
+    ground = gps_origin()[2]
+    fix = None
+
+    def receive_gps(message):
+        nonlocal fix
+        fix = (time.monotonic(), message.latitude_deg, message.longitude_deg, message.altitude)
+
+    def gps_label():
+        current = fix
+        if current is None or time.monotonic() - current[0] > 2:
+            return 'GPS sem leitura recente'
+        _, lat, lon, altitude = current
+        return (f'GPS {lat:.7f}°, {lon:.7f}°  |  Alt. {altitude:.2f} m'
+                f'  |  Altura {altitude-ground:.2f} m')
+
     node = Node()
-    prototypes = message_prototypes(Pose_V)
+    prototypes = message_prototypes(Pose_V, NavSat)
+    node.subscribe(NavSat, "/tello/gps", receive_gps)
     node.subscribe(Pose_V, "/world/tello_only/pose/info", receive)
     cameras = None
     if args.no_camera:
@@ -160,7 +177,7 @@ def main():
             state = "Search complete" if completed else "Live"
             if completed and mission is not None and mission.returncode:
                 state = f'Search failed (exit {mission.returncode})'
-            status.set_text(f"{state}  |  X {last[0]:.2f} m  Y {last[1]:.2f} m  Altitude {last[2]:.2f} m")
+            status.set_text(f"{state}  |  X {last[0]:.2f} m  Y {last[1]:.2f} m\n{gps_label()}")
         fit_map([*zip(xs, ys), *obstacle_points])
         if args.run_search and mission is None and time.monotonic() - started >= 2:
             if cameras is not None and not cameras.ready:
@@ -196,6 +213,8 @@ def main():
                 "--coverage-mode", args.coverage_mode,
                 "--altitude", str(args.altitude),
                 "--depth-source", args.depth_source,
+                "--victim-scene", args.victim_scene,
+                *(['--person-model', args.person_model] if args.person_model else []),
                 "--yolo-checkpoint", args.yolo_checkpoint,
                 "--yolo-profile", args.yolo_profile,
                 "--depth-repository", args.depth_repository,
@@ -217,7 +236,7 @@ def main():
                 elif last is None:
                     status.set_text("Search ended, but no Gazebo positions were received")
                 else:
-                    status.set_text(f"Search complete  |  Altitude {last[2]:.2f} m")
+                    status.set_text(f"Search complete\n{gps_label()}")
                     print(f"Recorded {len(xs)} positions; final position: {last}", flush=True)
                 if args.output:
                     args.output.parent.mkdir(parents=True, exist_ok=True)

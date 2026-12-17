@@ -21,9 +21,15 @@ import numpy as np
 
 from perception_scenarios import ROOT, SAMPLE_POSES, SCENARIOS, make_world
 from perception_eval import depth_metrics, depth_world_image
+from depth_sources import flow_depth
 
 
-def capture_scenario(scenario, output):
+def capture_scenario(scenario, output, short_pairs=False):
+    poses_to_capture = SAMPLE_POSES
+    if short_pairs:
+        # Each previous exposure is 10 cm to the camera's right, with the same yaw.
+        poses_to_capture = [pose for x, y, z, yaw in SAMPLE_POSES for pose in
+                            ((x + .1*math.sin(yaw), y - .1*math.cos(yaw), z, yaw), (x, y, z, yaw))]
     os.environ['GZ_PARTITION'] = 'rgb-eval-' + uuid.uuid4().hex
     from depth_navigation import DepthObserver, synchronized_sample, rotation
     from gazebo_commands import CommandNode
@@ -34,7 +40,7 @@ def capture_scenario(scenario, output):
     world = make_world(scenario, output / 'world.sdf')
     samples = []
     with (output / 'gazebo.log').open('w') as log:
-        server = subprocess.Popen(['gz', 'sim', '-s', '-r', str(world)], stdout=log, stderr=subprocess.STDOUT)
+        server = subprocess.Popen(['gz', 'sim', '-s', '-r', '--headless-rendering', str(world)], stdout=log, stderr=subprocess.STDOUT)
         node = None
         try:
             node = CommandNode()
@@ -45,7 +51,7 @@ def capture_scenario(scenario, output):
                 if time.monotonic() > deadline or server.poll() is not None:
                     raise RuntimeError(f'{scenario}: no camera stream; see {output / "gazebo.log"}')
                 time.sleep(.05)
-            for index, (x, y, z, yaw) in enumerate(SAMPLE_POSES):
+            for index, (x, y, z, yaw) in enumerate(poses_to_capture):
                 pose = Pose(name='tello')
                 pose.position.x, pose.position.y, pose.position.z = x, y, z
                 pose.orientation.z, pose.orientation.w = math.sin(yaw/2), math.cos(yaw/2)
@@ -76,7 +82,7 @@ def capture_scenario(scenario, output):
                 samples.append({'file': filename, 'sim_time': timestamp, 'rgb_time': rgb[0],
                                 'pose_time': own[0], 'pose_xyz': own[1], 'pose_xyzw': own[2],
                                 'intrinsics': intrinsics, 'dimensions': list(reference.shape)})
-                print(f'Captured {scenario} view {index+1}/{len(SAMPLE_POSES)}', flush=True)
+                print(f'Captured {scenario} view {index+1}/{len(poses_to_capture)}', flush=True)
         finally:
             if node is not None:
                 node.close()
@@ -88,7 +94,7 @@ def capture_scenario(scenario, output):
                     server.kill()
                     server.wait()
     (output / 'manifest.json').write_text(json.dumps({
-        'scenario': scenario, 'seed': 2026, 'mode': 'stationary_test_fixture',
+        'scenario': scenario, 'seed': 2026, 'mode': 'short_pairs' if short_pairs else 'stationary_test_fixture',
         'world_sha256': hashlib.sha256(world.read_bytes()).hexdigest(),
         'depth_convention': 'axial meters', 'samples': samples}, indent=2) + '\n')
 
@@ -312,10 +318,225 @@ def refresh_report(args, report=None):
     write_report(args.output, report)
 
 
+def evaluate_flow(args):
+    for scenario in args.scenarios:
+        folder = args.output / 'dataset' / scenario
+        samples = json.loads((folder / 'manifest.json').read_text())['samples']
+        errors = []
+        total = accepted = 0
+        for a, b in zip(samples, samples[1:]):
+            with np.load(folder / a['file']) as first, np.load(folder / b['file']) as second:
+                count, pixels, depths = flow_depth(first['rgb'], second['rgb'], (a, b))
+                total += count
+                accepted += len(depths)
+                ref = first['reference'][pixels[:, 1], pixels[:, 0]]
+                valid = (ref > .08) & (ref < 20)
+                errors.extend(abs(depths[valid] - ref[valid]))
+        print(scenario, 'corners', total, 'accepted', accepted, 'scored', len(errors),
+              'MAE_m', round(float(np.mean(errors)), 3) if errors else None)
+
+
+def comparison_metrics(estimate, reference, band, shared):
+    """Accumulate errors only on valid pixels and misses over the whole flight band."""
+    truth = np.isfinite(reference) & (reference > .08) & (reference < 20)
+    valid = truth & np.isfinite(estimate) & (estimate > .08) & (estimate < 20)
+    common = valid & shared
+    error = estimate[valid].astype(float) - reference[valid]
+    band = band & truth & (reference < 4)
+    missed = band & (~valid | (estimate > reference + .5))
+    return dict(truth=int(truth.sum()), valid=int(valid.sum()), shared=int(common.sum()),
+                band=int(band.sum()), missed=int(missed.sum()),
+                abs_m=float(np.abs(error).sum()), sq_m2=float(error @ error),
+                abs_rel=float((abs(error) / reference[valid]).sum()),
+                shared_abs_m=float(np.abs(estimate[common] - reference[common]).sum()))
+
+
+def comparison_summary(rows):
+    def total(key):
+        return sum(row['counts'][key] for row in rows)
+
+    def mean(key, denominator):
+        return total(key) / total(denominator) if total(denominator) else None
+
+    times = [ms for row in rows for ms in row['processing_ms']]
+    mse = mean('sq_m2', 'valid')
+    return dict(frames=len(rows), valid_pixels=total('valid'), shared_pixels=total('shared'),
+                coverage=mean('valid', 'truth'), mae_m=mean('abs_m', 'valid'),
+                rmse_m=math.sqrt(mse) if mse is not None else None,
+                abs_rel=mean('abs_rel', 'valid'), shared_mae_m=mean('shared_abs_m', 'shared'),
+                band_pixels=total('band'), missed_band_fraction=mean('missed', 'band'),
+                p50_ms=float(np.median(times)), p95_ms=float(np.percentile(times, 95)),
+                throughput_fps=1000 / float(np.mean(times)))
+
+
+def compare_pairs(args):
+    """Independent, warmed end-to-end CPU processing of the same ordered pairs."""
+    import cv2
+    import onnxruntime as ort
+    from depth_sources import Yolo26Depth, pair_depth
+
+    cv2.setNumThreads(1)
+    model = Yolo26Depth(args.yolo_depth)
+    modes = ('yolo26', 'flow', 'fusion')
+    rows = []
+    results = args.output / 'estimates'
+    results.mkdir(exist_ok=True)
+    for scenario in args.scenarios:
+        folder = args.output / 'pairs' / scenario
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        samples = manifest['samples']
+        if manifest['mode'] != 'short_pairs' or not samples or len(samples) % 2:
+            raise ValueError(f'{scenario}: expected previous/current pairs')
+        for i in range(0, len(samples), 2):
+            prev, cur = samples[i:i+2]
+            with np.load(folder / prev['file']) as a, np.load(folder / cur['file']) as b:
+                previous, current, reference = a['rgb'], b['rgb'], b['reference']
+            poses = (prev, cur)
+            if not rows:
+                for mode in modes:
+                    pair_depth(mode, previous, current, poses, model)
+            predictions, info = {}, {}
+            timings = {mode: [] for mode in modes}
+            for repetition in range(args.repeats):
+                offset = (i//2 + repetition) % len(modes)
+                for mode in modes[offset:] + modes[:offset]:
+                    start = time.perf_counter()
+                    predictions[mode], info[mode] = pair_depth(mode, previous, current, poses, model)
+                    timings[mode].append((time.perf_counter() - start) * 1000)
+            np.savez_compressed(results / f'{scenario}-{i//2}.npz', **predictions)
+            world = depth_world_image(reference, cur['intrinsics'], cur['pose_xyz'], cur['pose_xyzw'])
+            band = abs(world[..., 2] - cur['pose_xyz'][2]) <= .375
+            shared = np.logical_and.reduce([(depth > .08) & (depth < 20) for depth in predictions.values()])
+            for mode, depth in predictions.items():
+                counts = comparison_metrics(depth, reference, band, shared)
+                rows.append(dict(mode=mode, scenario=scenario, pair=i//2, counts=counts,
+                                 processing_ms=timings[mode], **info[mode]))
+        print(f'Evaluated {scenario}', flush=True)
+    summary = {mode: comparison_summary([r for r in rows if r['mode'] == mode]) for mode in modes}
+    report = dict(summary=summary, fusion_fallbacks=sum(r['mode'] == 'fusion' and r['scale'] is None for r in rows),
+                  checkpoint_sha256=hashlib.sha256(args.yolo_depth.read_bytes()).hexdigest(),
+                  opencv=cv2.__version__, numpy=np.__version__, onnxruntime=ort.__version__,
+                  onnx_cpu_threads=4, repeats=args.repeats, navigation_ready=False, frames=rows)
+    (args.output / 'comparison.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+    write_comparison(args.output, report)
+    print(json.dumps(summary, indent=2))
+
+
+def write_comparison(output, report):
+    """Standalone report, including sparse support and the actual reference images."""
+    import base64
+    import cv2
+
+    names = {'yolo26': 'YOLO26n Depth', 'flow': 'Fluxo óptico', 'fusion': 'Fusão'}
+    columns = [('mae_m', 'MAE (m)'), ('rmse_m', 'RMSE (m)'), ('shared_mae_m', 'MAE comum (m)'),
+               ('coverage', 'Cobertura'), ('missed_band_fraction', 'Falhas na faixa'),
+               ('p50_ms', 'P50 (ms)'), ('p95_ms', 'P95 (ms)'), ('throughput_fps', 'Quadros/s')]
+
+    def table(summary):
+        rows = ['<table><tr><th>Método</th>' + ''.join(f'<th>{title}</th>' for _, title in columns) + '</tr>']
+        for mode, item in summary.items():
+            cells = []
+            for key, _ in columns:
+                value = item[key]
+                fmt = '.3%' if key in ('coverage', 'missed_band_fraction') else '.3f'
+                cells.append('<td>' + ('—' if value is None else format(value, fmt)) + '</td>')
+            rows.append(f'<tr><th>{names[mode]}</th>{"".join(cells)}</tr>')
+        return '<div class="scroll">' + ''.join(rows) + '</table></div>'
+
+    def panel(title, image):
+        data = base64.b64encode(cv2.imencode('.png', image)[1]).decode()
+        return f'<figure><figcaption>{title}</figcaption><img alt="{title}" src="data:image/png;base64,{data}"></figure>'
+
+    def color(depth, sparse=False):
+        valid = np.isfinite(depth) & (depth > .08) & (depth < 20)
+        values = np.where(valid, depth, 0)
+        if sparse:
+            values = cv2.dilate(values, np.ones((7, 7), np.uint8))
+        image = cv2.applyColorMap(np.clip(values * 25.5, 0, 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS)
+        image[values == 0] = 0
+        return image
+
+    summary = report['summary']
+    parts = ['''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tello EDU · Profundidade</title>
+<style>
+body{font:16px/1.5 system-ui;color:#183244;max-width:1320px;margin:auto;padding:3vw}
+h1,h2{line-height:1.2}p{max-width:85ch}.scroll{overflow:auto}table{width:100%;border-collapse:collapse}
+th,td{padding:.7em;border-bottom:1px solid #c8d6db;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+th:first-child{text-align:left}tr:first-child{background:#163d4d;color:white}
+summary{cursor:pointer;font-weight:650;color:#05635e;padding:1em 0}
+section{margin:2em 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+figure{margin:0}img{width:100%}figcaption{font-size:14px}
+</style><body><h1>Tello EDU · Profundidade no Gazebo</h1>''',
+             f'<p>{summary["fusion"]["frames"]} pares de bancada com translação de 10 cm e pose simulada. '
+             f'A fusão manteve a previsão original em {report["fusion_fallbacks"]} pares. '
+             'Tempos de CPU após aquecimento, sem transmissão, comando ou frenagem.</p>', table(summary),
+             '<p>O MAE comum usa os mesmos pixels nos três métodos. Cobertura é a fração de pixels de referência '
+             'com medida válida. Falha é uma medida ausente ou superestimada em mais de 0,5 m em um pixel a menos '
+             'de 4 m e até 37,5 cm acima ou abaixo do drone. Traço indica ausência de amostras.</p>'
+             '<p>Escala das imagens de profundidade em metros. Roxo indica proximidade e amarelo indica 10 m ou mais. '
+             'Preto indica ausência de medida válida. Pontos do fluxo ampliados apenas para visualização.</p>']
+    for scenario in dict.fromkeys(row['scenario'] for row in report['frames']):
+        rows = [r for r in report['frames'] if r['scenario'] == scenario]
+        folder = output / 'pairs' / scenario
+        samples = json.loads((folder / 'manifest.json').read_text())['samples']
+        parts.extend([f'<section><h2>{escape(scenario)}</h2>',
+                      table({m: comparison_summary([r for r in rows if r['mode'] == m]) for m in names})])
+        for row in (r for r in rows if r['mode'] == 'fusion'):
+            i = row['pair']
+            scale = 'sem ajuste' if row['scale'] is None else f'escala ×{row["scale"]:.3f}'
+            parts.append(f'<details><summary>Par {i+1} · {row["tracks"]} pontos · {scale}</summary><div class="grid">')
+            with np.load(folder / samples[2*i+1]['file']) as sample, np.load(output / 'estimates' / f'{scenario}-{i}.npz') as maps:
+                parts.extend([panel('RGB', sample['rgb'][..., ::-1]), panel('Gazebo', color(sample['reference']))])
+                parts.extend(panel(title, color(maps[m], m == 'flow')) for m, title in names.items())
+            parts.append('</div></details>')
+        parts.append('</section>')
+    (output / 'comparison.html').write_text(''.join(parts) + '</body></html>', encoding='utf-8')
+
+
+def compare_fast(args):
+    """Use the exact pairs and support from an existing comparison, without overwriting it."""
+    import cv2
+    from depth_sources import FastDepth
+    cv2.setNumThreads(1)
+    model = FastDepth(args.fast_depth)
+    rows = []
+    for scenario in args.scenarios:
+        folder = args.output / 'pairs' / scenario
+        samples = json.loads((folder / 'manifest.json').read_text())['samples']
+        for i, cur in enumerate(samples[1::2]):
+            with np.load(folder / cur['file']) as b:
+                rgb, reference = b['rgb'], b['reference']
+            if not rows:
+                model.infer(rgb)
+            durations = []
+            for _ in range(args.repeats):
+                start = time.perf_counter()
+                pred = model.infer(rgb)
+                durations.append((time.perf_counter()-start)*1000)
+            world = depth_world_image(reference, cur['intrinsics'], cur['pose_xyz'], cur['pose_xyzw'])
+            band = abs(world[..., 2] - cur['pose_xyz'][2]) <= .375
+            with np.load(args.output / 'estimates' / f'{scenario}-{i}.npz') as data:
+                masks = [data[key] for key in ('flow','fusion','yolo26')]
+                shared = np.logical_and.reduce([(a > .08) & (a < 20) for a in masks])
+            counts = comparison_metrics(pred, reference, band, shared)
+            rows.append(dict(scenario=scenario, pair=i, counts=counts, processing_ms=durations))
+    report = dict(summary=comparison_summary(rows), frames=rows, navigation_ready=False,
+                  checkpoint_sha256=hashlib.sha256(args.fast_depth.read_bytes()).hexdigest())
+    (args.output / 'fastdepth.json').write_text(json.dumps(report, indent=2, allow_nan=False)+'\n')
+    print(json.dumps(report['summary'], indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/perception-evaluation')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--fast-depth', type=Path, help='Benchmark a FastDepth ONNX on the saved pairs')
+    parser.add_argument('--compare', action='store_true', help='Compare YOLO26n, flow and fusion on 10 cm pairs')
+    parser.add_argument('--yolo-depth', type=Path, default=ROOT / 'models/yolo26n-depth.onnx')
     parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=list(SCENARIOS))
+    parser.add_argument('--short-pairs', action='store_true', help='Capture independent 10 cm pairs for comparison')
+    parser.add_argument('--flow', action='store_true', help='Evaluate sparse optical flow on saved pairs')
     parser.add_argument('--capture', action='store_true', help='Recapture dataset before evaluation')
     parser.add_argument('--capture-only', action='store_true')
     parser.add_argument('--capture-scenario', choices=SCENARIOS, help=argparse.SUPPRESS)
@@ -327,12 +548,25 @@ def main():
     parser.add_argument('--diagnose-fov', action='store_true', help='Add a camera-FOV diagnostic to an existing report')
     parser.add_argument('--refresh-report', action='store_true', help='Recompute metrics from saved estimates without inference')
     args = parser.parse_args()
+    if args.output is None:
+        args.output = ROOT / 'artifacts' / ('depth-comparison' if args.compare or args.short_pairs or args.fast_depth else 'perception-evaluation')
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.repeats < 1 or min(args.input_sizes) < 98:
         parser.error('repeats must be positive and input sizes >=98')
+    if args.fast_depth:
+        compare_fast(args)
+        return
+    if args.compare:
+        if any((args.capture, args.capture_only, args.flow, args.refresh_report, args.diagnose_fov, args.short_pairs)):
+            parser.error('--compare replays saved pairs. Capture first with --capture-only --short-pairs')
+        compare_pairs(args)
+        return
+    if args.short_pairs and not (args.capture_only or args.capture_scenario):
+        parser.error('--short-pairs requires --capture-only')
     if args.capture_scenario:
-        capture_scenario(args.capture_scenario, args.output / 'dataset' / args.capture_scenario)
+        dataset = 'pairs' if args.short_pairs else 'dataset'
+        capture_scenario(args.capture_scenario, args.output / dataset / args.capture_scenario, args.short_pairs)
         return
     if args.diagnose_fov:
         diagnose_fov(args)
@@ -342,9 +576,13 @@ def main():
         return
     if args.capture or args.capture_only:
         for scenario in args.scenarios:
-            subprocess.run([sys.executable, __file__, '--capture-scenario', scenario, '--output', str(args.output)], check=True)
+            subprocess.run([sys.executable, __file__, '--capture-scenario', scenario, '--output', str(args.output),
+                            *(['--short-pairs'] if args.short_pairs else [])], check=True)
     if not args.capture_only:
-        evaluate(args)
+        if args.flow:
+            evaluate_flow(args)
+        else:
+            evaluate(args)
 
 
 if __name__ == '__main__':

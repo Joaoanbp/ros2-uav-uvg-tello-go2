@@ -27,26 +27,51 @@ continuam usando os planejadores compartilhados. A entrada no perímetro é a
 projeção mais próxima da base. O painel mostra caixas da última observação YOLO,
 ocupação estimada, rota A* e trajetória executada.
 
-O lançador também coloca uma caixa azul de 20 × 20 × 15 cm no chão, em uma
-posição aleatória dentro da ROI, sem sobrepor o pilar nem a base. A posição
-muda a cada lançamento, independentemente da semente do polígono. A caixa é
-detectada por cor azul, formato e tamanho projetado na imagem inferior RGB,
-separadamente do YOLO do pilar. Duas observações sincronizadas e consistentes
-confirmam o alvo. Só então aparece uma estrela ciano no minimapa, com X/Y
-estimados no referencial `tello_only/world`; ela permanece após sair da imagem.
-A projeção usa calibração, pose do drone e a altura conhecida de 15 cm da caixa,
-sem consultar sua pose no simulador. O círculo de 20 cm é uma margem de exibição,
-não uma incerteza estatística calibrada. O registro salva a estimativa e RGB de
-apoio. O fixture de treinamento do pilar não inclui a caixa, e o envio ao Go2
-continua pendente.
+## Cenários de resgate
 
-O teste `tests/check_target_gazebo.py` verifica alvo inicialmente oculto,
-confirmação por RGB, posição estimada, marcador no minimapa e persistência
-após sair do campo de visão. O voo gráfico completo também passou: nove
-observações do alvo, erro XY de 3,8 cm nesta execução, oito trechos úteis,
-zero células requeridas pendentes, retorno e pouso. O alvo foi marcado em
-aproximadamente `(-0,83, 0,12)` no referencial do mundo. RGB e estimativas ficam
-em `artifacts/target-live/`; a suíte atual passou com 76 testes no contêiner.
+O lançador RGB cria manequins articulados estáticos na região escolhida.
+A base, a entrada e as faixas da missão permanecem as do planejamento.
+O gerador reserva espaço para membros, árvore e escombros. Se não houver
+espaço suficiente, ajuste o perímetro. A posição de criação é usada somente
+para montar a cena e pontuar a bancada.
+
+| Opção de --victim-scene | Cena | Altitude mínima (m) |
+|---|---|---:|
+| lying | Pessoa deitada, padrão | 0,9 |
+| seated | Pessoa sentada | 1,6 |
+| standing | Pessoa em pé | 2,5 |
+| occluded | Escombros sobre parte do corpo | 1,1 |
+| tree | Pessoa ao lado de árvore baixa | 1,9 |
+| multiple | Duas pessoas deitadas | 0,9 |
+| empty | Nenhuma pessoa | padrão do planejador |
+
+    ./scripts/zigzag.sh --shape circle --radius 3 --victim-scene multiple
+    ./scripts/zigzag.sh --shape circle --victim-scene standing --altitude 2.5
+
+O modo padrão procura o capacete magenta esférico de raio 11,5 cm por RGB.
+Ajusta o cone dos raios tangentes ao contorno para estimar a posição do
+capacete e projeta seu centro no solo. A cor é específica da simulação.
+O modo opcional --person-model /workspace/models/yolo26s.pt substitui o
+marcador por YOLO. Requer Ultralytics compatível com YOLO26 no processo da
+missão. A versão testada no computador é 8.4.243. O centro da caixa é
+projetado no chão e pode apresentar erro elevado em pessoas de pé. O
+treinamento e a inferência ocorrem fora do Tello.
+
+Dois quadros distintos devem confirmar cada candidato. O mapa mantém todas
+as estrelas. O JSON de dois pontos conserva a primeira vítima confirmada e
+atualiza sua estimativa. O círculo de 20 cm é apenas uma referência visual
+do marcador. Nenhum dos dois detectores classifica ferimentos ou envia
+coordenadas ao Go2. O planejador continua desviando do pilar conhecido.
+Os limites de altitude são específicos do cenário simulado.
+
+Para repetir a bancada de câmera, no contêiner Gazebo com o diretório
+scripts no PYTHONPATH, execute o primeiro comando. Os demais rodam na raiz
+do repositório com o ambiente de pesquisa ativado.
+
+    PYTHONPATH=/workspace/scripts python3 /workspace/tests/check_victim_scenes.py --capture
+    PYTHONPATH=scripts python tests/check_victim_scenes.py
+    PYTHONPATH=scripts python tests/check_victim_scenes.py --weights models/yolo26s.pt
+    PYTHONPATH=scripts python tests/check_victim_scenes.py --weights artifacts/sard/runs/yolo26n-pilot/weights/best.pt
 
 ## Cobertura adaptativa
 
@@ -214,3 +239,58 @@ e contenção em regiões côncavas.
 `--depth-source gazebo` mantém a comparação antiga com árvore e RGB-D.
 `--depth-source rgb` mantém o experimento denso que reprovou a avaliação;
 ele continua impedido de autorizar avanço. O modo YOLO não usa esses caminhos.
+
+## Treino supervisionado no SARD
+
+O arquivo do Kaggle v1 já contém as caixas YOLO normalizadas para a classe
+0 (human). Cada linha registra classe, centro X/Y, largura e altura. Não
+é preciso desenhar novas caixas para treinar detecção. Não há máscaras
+para aprender segmentação supervisionada nem classes de gravidade clínica.
+O pacote tem indicações divergentes de licença. Esclareça com a fonte antes
+de publicar ou redistribuir as imagens e os pesos.
+
+No ambiente de pesquisa da raiz do projeto, com Python 3.14 e CPU, usamos
+Ultralytics 8.4.243, torch 2.16.0+cpu, torchvision 0.29.2+cpu, PyYAML,
+Matplotlib e SciPy. O diretório artifacts/sard já está preparado nesta
+máquina. Em uma instalação nova, obtenha o arquivo da versão 1 do Kaggle
+e execute --prepare uma única vez em um diretório novo. O primeiro
+argumento é sempre o ZIP original.
+
+    source third_party/depth-bench/bin/activate
+    python scripts/evaluate_sard.py SARD.zip --prepare artifacts/sard --output artifacts/sard/audit.json
+
+Para a máquina preparada:
+
+    source third_party/depth-bench/bin/activate
+    SARD=artifacts/sard/SARD.zip
+    python scripts/evaluate_sard.py "$SARD" --weights models/yolo26n.pt --output artifacts/sard/base26n.json
+    python scripts/evaluate_sard.py "$SARD" --weights models/yolo26s.pt --output artifacts/sard/base26s.json
+    python scripts/evaluate_sard.py "$SARD" --weights models/yolo26n.pt --tile 400 --output artifacts/sard/tiles.json
+    python scripts/evaluate_sard.py "$SARD" --train artifacts/sard --pilot --weights models/yolo26n.pt --epochs 4 --output artifacts/sard/pilot-repeat.json
+
+O piloto sorteia 512 imagens de treino e 192 de validação com semente
+2026, congela as dez primeiras camadas e usa entrada 320 e lote 8. O
+otimizador AdamW atualiza os pesos treináveis a partir dos erros de classe
+e localização. A validação determina best.pt. O teste só aparece na
+avaliação final do checkpoint. O teste já foi observado nos experimentos
+de desenvolvimento. Reserve voos independentes para a avaliação externa.
+
+Para treinar o conjunto completo, omita --pilot. Este exemplo usa 640
+pixels, lote 8 e todos os pesos treináveis. Ajuste --device de cpu para 0
+apenas com GPU CUDA e PyTorch compatíveis. O tempo de treino completo é
+maior que o do piloto. Os pesos ficam em artifacts/sard/runs/.
+
+    python scripts/evaluate_sard.py "$SARD" --train artifacts/sard --weights models/yolo26s.pt --epochs 50 --device cpu --output artifacts/sard/full26s.json
+
+Registre o tamanho da imagem, a versão do ZIP, a semente, a divisão,
+o hardware e o limiar em cada comparação. Mantenha os mesmos dados de
+teste e identifique uma saída diferente para cada execução. Priorize
+revocação por tamanho, alarmes por minuto e erro de localização no solo.
+A divisão de teste não deve orientar o ajuste de limiar.
+
+Para gerar uma tabela LaTeX ao lado do JSON de uma nova comparação, use
+--reference apontando para uma execução anterior e uma saída distinta.
+Os deltas são dados em pontos percentuais. Esta opção verifica IoU,
+confiança e total de anotações do teste do SARD v1.
+
+    python scripts/evaluate_sard.py "$SARD" --weights models/yolo26s.pt --reference artifacts/sard-analysis.json --output artifacts/sard/novo26s.json

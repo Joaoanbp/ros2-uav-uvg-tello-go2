@@ -20,6 +20,22 @@ from yolo_geometry import (YoloKnownPillar, cylinder_bbox, estimate_cylinder,
 class YoloGeometryTests(unittest.TestCase):
     calibration = (381.36, 381.36, 320., 240.)
 
+    def test_unknown_dimensions_and_contact(self):
+        from yolo_geometry import size_from_box, time_to_contact
+        pose = ((0,0,1.6),(0,0,0,1))
+        box = cylinder_bbox((4.,.2),self.calibration,*pose,radius=.33,height=1.36)
+        fit = size_from_box(box,self.calibration,*pose,(480,640))
+        self.assertAlmostEqual(fit['height_m'],1.36,places=4)
+        self.assertAlmostEqual(fit['diameter_m'],.66,places=4)
+        box[1] = 0
+        with self.assertRaises(ValueError):
+            size_from_box(box,self.calibration,*pose,(480,640))
+        self.assertAlmostEqual(time_to_contact(4.5,4.,.5),4.)
+        self.assertIsNone(time_to_contact(4.,4.,.3))
+        self.assertIsNone(time_to_contact(4.,5.,.3))
+        with self.assertRaises(ValueError):
+            time_to_contact(1.,.5,0)
+
     def test_metric_position_from_boxes_at_different_views(self):
         center = (.7, -.3)
         for angle, distance in ((0., 3.), (.9, 4.), (-2.4, 6.)):

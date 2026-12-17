@@ -118,8 +118,11 @@ class CameraPanel:
             x1, y1, x2, y2 = obj['bbox']
             rectangle = Rectangle((x1,y1), x2-x1, y2-y1, fill=False, edgecolor='lime', linewidth=2)
             self.front_axis.add_patch(rectangle)
-            label = self.front_axis.text(x1, max(10, y1-5),
-                f"YOLO {obj['confidence']:.0%} · última observação", color='lime', fontsize=8,
+            fit = obj.get('size_fit')
+            detail = (f"\nDist. {fit['clearance_m']:.2f} m · Ø {fit['diameter_m']:.2f} m · "
+                      f"Alt. {fit['height_m']:.2f} m" if fit else "")
+            label = self.front_axis.text(min(x1,310), max(34, y1-5),
+                f"YOLO {obj['confidence']:.0%} · última observação{detail}", color='lime', fontsize=8,
                 bbox={'facecolor':'black','alpha':.6,'edgecolor':'none'})
             self.object_artists.extend((rectangle, label))
 

@@ -43,6 +43,21 @@ class EntrypointTests(unittest.TestCase):
                     plan = fly.call_args.kwargs['coverage_plan']
                     self.assertEqual(plan.legs[0].start, expected[0][1][:2])
 
+    def test_gps_flight_resets_victim_and_exports_ground_estimate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'gps.json'
+            start = mission.gps_point(-7, -5, .09)
+            mission.save_gps(path, start, {'position_xyz': [4, 3, .15]})
+            data = json.loads(path.read_text())
+            self.assertEqual(set(data), {'inicio_voo', 'vitima'})
+            self.assertEqual(data['inicio_voo'], start)
+            self.assertEqual(data['vitima'], {'latitude': -22.999972911,
+                                              'longitude': -45.999960985, 'altura_m': 0})
+            mission.main(['--dry-run', '--gps-json', str(path)])
+            self.assertEqual(json.loads(path.read_text()), data)
+            mission.save_gps(path, start)
+            self.assertEqual(json.loads(path.read_text()), {'inicio_voo': start, 'vitima': None})
+
     def test_demo_subcommands_select_the_requested_mission(self):
         with patch('demo_mission.run_combined') as combined, \
                 patch('demo_mission.run_go2') as go2:

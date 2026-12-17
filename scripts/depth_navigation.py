@@ -582,10 +582,11 @@ class Navigator:
         self.visits = {}
         self.coverage = None
         self.coverage_selector = None
+        self.on_target = None
         self.target_tracker = None
         if getattr(self.observer.source, 'geometry_mode', False):
-            from target_perception import BlueBoxTracker
-            self.target_tracker = BlueBoxTracker()
+            from target_perception import VictimTracker
+            self.target_tracker = VictimTracker()
             self.observer.enable_ground()
         self.publish()
 
@@ -659,13 +660,14 @@ class Navigator:
                                            pose_xyz=view[0], pose_xyzw=view[1], intrinsics=view[2],
                                            gained_cells=gained, summary=self.coverage.summary(), rgb=rgb)
             if self.target_tracker is not None:
-                already_found = self.target_tracker.confirmed is not None
-                updated = self.target_tracker.observe(rgb,view[2],view[0],view[1],timestamp)
-                if updated:
-                    target = self.target_tracker.confirmed
-                    if not already_found:
+                self.target_tracker.observe(rgb,view[2],view[0],view[1],timestamp)
+                for target in self.target_tracker.updates:
+                    # Keep the original two-point GPS schema, tracking the first candidate.
+                    if self.on_target is not None and target is self.target_tracker.confirmed:
+                        self.on_target(target)
+                    if target['observations'] == 2:
                         x, y, _ = target['position_xyz']
-                        print(f'Blue target found in RGB: X={x:.2f} m, Y={y:.2f} m ({target["frame_id"]})', flush=True)
+                        print(f'Possível vítima em RGB: X={x:.2f} m, Y={y:.2f} m', flush=True)
                     if self.recorder is not None:
                         self.recorder.target(target, self.frame, rgb, view)
         self.publish()
@@ -821,7 +823,7 @@ class PerceptionLayer:
                                    transform=transform, label='Envoltória excluída')
         self.target = ax.scatter([], [], s=200, marker='*', c='deepskyblue', edgecolors='black',
                                 linewidths=1.2, transform=transform, zorder=12,
-                                label='Alvo encontrado', visible=False)
+                                label='Possíveis vítimas ({len(targets)})', visible=False)
         self.target_uncertainty = Circle((0,0),.2,facecolor='deepskyblue',edgecolor='dodgerblue',
                                          alpha=.18,transform=transform,zorder=9,visible=False)
         ax.add_patch(self.target_uncertainty)
@@ -862,9 +864,10 @@ class PerceptionLayer:
         if targets:
             target = targets[0]
             x, y, _ = target['position_xyz']
-            self.target.set_offsets([[x,y]])
+            self.target.set_offsets([t['position_xyz'][:2] for t in targets])
             self.target_label.xy = (x,y)
-            self.target_label.set_text(f"Alvo encontrado\nX {x:.2f} m · Y {y:.2f} m")
+            self.target_label.set_text(f"Possíveis vítimas ({len(targets)})\nX {x:.2f} m · Y {y:.2f} m")
+            self.target_uncertainty.set_visible(target.get('method') != 'yolo_person_ground_center')
             self.target_uncertainty.center = (x,y)
             self.target_uncertainty.set_radius(target['uncertainty_m'])
         age = time.monotonic() - received

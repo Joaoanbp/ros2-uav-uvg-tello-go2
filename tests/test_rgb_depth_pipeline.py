@@ -8,12 +8,71 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from depth_sources import quality_from_rgb, validate_estimate
+from depth_sources import flow_depth, fuse_depth, pair_depth, quality_from_rgb, validate_estimate
 from perception_eval import EvaluationRecorder, summarize, depth_metrics, depth_world_image
 from depth_navigation import DepthObserver, GridPlanner, Navigator, SurfaceMap, synchronized_sample, project_depth
 from perception_scenarios import SCENARIOS, make_world
 from pathlib import Path
 import xml.etree.ElementTree as ET
+
+
+class FlowTests(unittest.TestCase):
+    def test_no_texture_or_baseline_gives_no_depth(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest('OpenCV unavailable')
+        pose = dict(pose_xyz=[0, 0, 0], pose_xyzw=[0, 0, 0, 1], intrinsics=[80, 80, 50, 50])
+        image = np.zeros((100, 100, 3), dtype=np.uint8)
+        self.assertEqual(flow_depth(image, image, (pose, pose))[0], 0)
+        image[30:60, 30:60] = 255
+        count, _, depths = flow_depth(image, image, (pose, pose))
+        self.assertGreater(count, 0)
+        self.assertEqual(len(depths), 0)
+
+
+    def test_fusion_uses_robust_scale_or_keeps_raw_depth(self):
+        dense = np.full((4, 4), 2., dtype=np.float32)
+        pixels = np.indices(dense.shape).reshape(2, -1).T
+        depths = np.full(16, 3.)
+        depths[:3] = .1
+        fused, scale = fuse_depth(dense, pixels, depths)
+        self.assertAlmostEqual(scale, 1.5)
+        np.testing.assert_allclose(fused, 3.)
+        for sparse in (np.full(16, np.nan), np.full(16, 12.), np.tile([1., 4.], 8)):
+            raw, scale = fuse_depth(dense, pixels, sparse)
+            self.assertIsNone(scale)
+            np.testing.assert_array_equal(raw, dense)
+
+    def test_depth_modes_use_current_frame_and_no_future_image(self):
+        previous, current = np.zeros((4, 4, 3)), np.ones((4, 4, 3))
+        model = Mock()
+        model.infer.return_value = np.full((4, 4), 3.)
+        with patch('depth_sources.flow_depth', return_value=(2, np.array([[2, 1]]), np.array([2.]))) as track:
+            dense, _ = pair_depth('yolo26', previous, current, (1, 2), model)
+            model.infer.assert_called_once_with(current)
+            track.assert_not_called()
+            sparse, _ = pair_depth('flow', previous, current, (1, 2))
+            track.assert_called_once_with(current, previous, (2, 1))
+            self.assertEqual(sparse[1, 2], 2.)
+            self.assertEqual(np.isfinite(sparse).sum(), 1)
+            estimate, info = pair_depth('fusion', previous, current, (1, 2), model)
+            self.assertIsNone(info['scale'])
+            np.testing.assert_array_equal(estimate, dense)
+
+    def test_missing_depth_counts_as_miss_but_never_zero_error(self):
+        from evaluate_rgb_depth import comparison_metrics, comparison_summary
+        truth = np.ones((1, 3))
+        band = np.ones_like(truth, dtype=bool)
+        counts = comparison_metrics(np.array([[np.nan, 1., 2.]]), truth, band, band)
+        row = dict(counts=counts, processing_ms=[5., 15.])
+        result = comparison_summary([row])
+        self.assertAlmostEqual(result['coverage'], 2/3)
+        self.assertAlmostEqual(result['missed_band_fraction'], 2/3)
+        self.assertAlmostEqual(result['rmse_m'], np.sqrt(.5))
+        self.assertAlmostEqual(result['shared_mae_m'], .5)
+        row['counts'] = comparison_metrics(truth*np.nan, truth, band, band)
+        self.assertIsNone(comparison_summary([row])['mae_m'])
 
 
 class RGBDepthPipelineTests(unittest.TestCase):

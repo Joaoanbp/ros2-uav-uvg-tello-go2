@@ -204,7 +204,7 @@ reused as planning components. Physical execution still needs:
   tracking or separately validated visual localization; yaw/height alone are insufficient.
 - Real camera calibration and pose/frame timing. The two simulated RGB views
   cannot be assumed to exist simultaneously on the real EDU. Ground coverage
-  and blue-target color detection need a suitable real camera view.
+  and simulated helmet detection need a suitable real camera view.
 - Real imagery and validation for the pillar detector and its ranging model;
   simulator approval in `yolo_pillar.json` does not authorize physical avoidance.
 

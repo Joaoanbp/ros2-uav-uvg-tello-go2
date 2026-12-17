@@ -1,0 +1,512 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[brazil]{babel}
+\usepackage{fontspec,geometry,booktabs,tabularx,amsmath,xcolor,tikz,fancyhdr,hyperref}
+\setmainfont{texgyrepagella}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\setsansfont{texgyreheros}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+% Compilar com XeLaTeX (duas passagens) ou Tectonic. As vistas do simulador são opcionais.
+\geometry{left=22mm,right=22mm,top=24mm,bottom=23mm,headheight=16pt}
+\definecolor{ink}{HTML}{163248}
+\definecolor{sea}{HTML}{006C67}
+\definecolor{pale}{HTML}{E7F3F1}
+\definecolor{clay}{HTML}{A13E20}
+\definecolor{mist}{HTML}{E4EBEF}
+\hypersetup{colorlinks=true,urlcolor=sea,linkcolor=sea,
+ pdftitle={Percepção de profundidade e detecção de pessoas com o Tello EDU},
+ pdfsubject={Avaliação em Gazebo e análise do conjunto SARD}}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\sffamily\bfseries\small\color{sea} TELLO EDU \quad / \quad PERCEPÇÃO AÉREA}
+\fancyhead[R]{\sffamily\small\color{ink}RELATÓRIO EXPERIMENTAL \quad 16 DEZ 2026}
+\fancyfoot[L]{\sffamily\small\color{ink} ROS 2 Humble \enspace · \enspace Gazebo Harmonic \enspace · \enspace SARD}
+\fancyfoot[R]{\sffamily\bfseries\color{sea}\thepage}
+\renewcommand{\headrulewidth}{.4pt}
+\setlength{\parindent}{0pt}\setlength{\parskip}{5pt}\linespread{1.07}
+\renewcommand{\arraystretch}{1.24}\setlength{\tabcolsep}{5pt}
+\setlength{\emergencystretch}{2em}
+\newcommand{\heading}[2]{\pdfbookmark[1]{#2}{s#1}%
+ {\sffamily\bfseries\color{sea}\small #1}\par\vspace{1mm}
+ {\raggedright\sffamily\bfseries\color{ink}\fontsize{22}{25}\selectfont #2\par}\vspace{2mm}}
+\newcommand{\sub}[1]{\par\vspace{2mm}{\sffamily\bfseries\large\color{ink}#1\par}\nobreak}
+\newcommand{\note}[1]{\par\vspace{2mm}\begingroup\setlength{\fboxsep}{10pt}%
+ \colorbox{pale}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\color{ink}#1}}\endgroup\par}
+\newcommand{\smallnote}[1]{\par{\small\color{ink}#1\par}}
+\newcommand{\barplot}[2]{\begin{tikzpicture}[baseline=0pt,x=1mm,y=1mm]
+ \fill[mist] (0,0) rectangle (75,2.6);\fill[#1] (0,0) rectangle (#2,2.6);\end{tikzpicture}}
+\newcommand{\src}[3]{\par\noindent\hangindent=7mm\textcolor{sea}{\textbf{#1}}\enspace #2.\enspace\href{#3}{Acessar fonte}.\par}
+\begin{document}
+\heading{01 \quad SÍNTESE}{Percepção de profundidade e detecção de pessoas com o Tello EDU}
+
+Este estudo investiga duas decisões de uma missão de busca e salvamento.
+A primeira é determinar se há espaço para o drone avançar. A segunda é
+localizar uma pessoa que possa precisar de ajuda. A distância exige uma
+medida em metros. A localização de pessoas exige detectar corretamente
+quem aparece na imagem e estimar sua posição no solo.
+
+\note{\textbf{Decisão recomendada.} Manter a fusão em avaliação no simulador e
+validar o YOLO26s em novas imagens aéreas antes de implantar o detector.
+A precisão obtida ainda não justifica delegar a prevenção de colisões aos
+estimadores avaliados. Uma detecção humana deve gerar uma indicação para
+verificação.}
+
+\sub{O que foi medido}
+\begin{tabularx}{\linewidth}{@{}p{34mm}X@{}}
+\toprule
+\textbf{Experimento} & \textbf{Amostra e pergunta de pesquisa}\\\midrule
+Profundidade & 24 pares de imagens do Gazebo em oito cenários. Quanto a distância estimada difere da referência física simulada?\\
+Detecção do pilar & 48 imagens sintéticas com 42 pilares anotados. Quão bem o detector treinado delimita o obstáculo conhecido?\\
+Pessoas no SARD & Auditoria de 5.755 recortes e avaliação de um detector pré-treinado em 570 recortes de teste. Quantas pessoas anotadas o detector recupera?\\
+\bottomrule
+\end{tabularx}
+
+\sub{Um ganho médio com uma limitação importante}
+A fusão reduziu o erro absoluto médio de 1,436 para 1,154 m, uma redução
+de \textbf{19,7\%}. No entanto, na faixa de altura do drone, a proporção de
+medições próximas ausentes ou superestimadas passou de 3,77\% para 3,99\%.
+Em postes finos chegou a 31,84\%. Por isso, o erro médio sozinho não é um
+critério suficiente para escolher o método de navegação.
+
+\sub{O principal risco na busca de pessoas}
+Com confiança mínima de 0,25, o detector genérico encontrou apenas 94 das
+732 anotações de teste. Entre as 116 caixas pequenas, não houve um único
+acerto. Esse resultado estabelece uma referência para comparar um futuro
+modelo ajustado ao SARD. O piloto recuperou 302 anotações, com 237 falsos positivos.
+
+\sub{Como interpretar os resultados}
+O tempo de processamento foi medido em computador externo. A câmera e o
+GPS da simulação não comprovam a disponibilidade dos mesmos dados a
+bordo do Tello EDU físico. O ensaio com o SARD mede a classe \emph{human}.
+A condição de vítima, a profundidade e a posição geográfica não constam
+das anotações usadas.
+
+\newpage
+\heading{02 \quad BANCADA DE PROFUNDIDADE}{Precisão, cobertura e obstáculos próximos}
+
+O Gazebo forneceu 48 imagens RGB de $640\times480$ pixels em três pares por
+cenário. Cada par contém duas poses estacionárias com translação lateral de
+10 cm e orientação constante. O drone foi posicionado a 1,60 m do solo, sem o plugin ArduPilot.
+O mapa axial de profundidade do Gazebo foi usado exclusivamente na avaliação.
+
+\textbf{YOLO26n Depth} recebe o quadro atual em RGB, redimensionado para
+$768\times768$. A saída em metros retorna à resolução da câmera [1].
+\textbf{Fluxo óptico} rastreia até 500 cantos por Lucas--Kanade piramidal e
+triangula profundidades a partir das duas poses calibradas. A escala métrica
+vem do movimento conhecido no simulador [2].
+
+\textbf{Fusão} multiplica o mapa da rede por uma razão de escala robusta
+entre profundidade triangulada e prevista. Calculamos o fator como
+$\exp(\operatorname{mediana}_i \log(z_i^{\rm fluxo}/z_i^{\rm rede}))$.
+Exige oito pares válidos, desvio absoluto mediano em escala logarítmica
+até 0,20 e fator entre 0,5 e 2. Em 11 dos 24 pares, os filtros mantiveram
+o mapa original.
+
+\sub{Erro agregado por pixel}
+{\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Método & MAE (m) & RMSE (m) & AbsRel & Cobertura & MAE comum (m)\\\midrule
+YOLO26n Depth & 1,436 & 2,322 & 0,377 & 95,608\% & 1,350\\
+Fluxo óptico & 1,373 & 2,401 & 0,203 & 0,0129\% & 1,373\\
+Fusão & \textbf{1,154} & \textbf{2,228} & 0,294 & 95,616\% & \textbf{0,994}\\
+\bottomrule
+\end{tabular*}}
+\smallnote{MAE é o erro absoluto médio, RMSE é a raiz do erro quadrático médio e AbsRel é o erro absoluto relativo médio. A cobertura considera referências válidas entre 0,08 e 20 m. O MAE comum considera os mesmos 922 pixels nos três métodos. Essa amostra privilegia regiões com textura.}
+
+\sub{Resultados por cenário}
+{\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+&\multicolumn{3}{c}{MAE (m)}&\multicolumn{2}{c}{Falhas na faixa}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-6}
+Cenário & Rede & Fluxo & Fusão & Rede & Fusão\\\midrule
+Exterior & 6,113 & --- & 6,113 & --- & ---\\
+Sala & 1,108 & 0,006 & 0,425 & --- & ---\\
+Parede & 0,578 & 1,506 & 0,499 & 0,84\% & 0,90\%\\
+Árvore & 1,116 & 1,117 & 0,401 & 0,11\% & 0,42\%\\
+Postes finos & 0,615 & 2,062 & 0,571 & 31,39\% & \textcolor{clay}{31,84\%}\\
+Pouca textura & 1,800 & --- & 1,800 & --- & ---\\
+Pouca luz & 1,575 & --- & 1,575 & --- & ---\\
+Luz forte & 1,170 & 0,007 & 0,591 & --- & ---\\\bottomrule
+\end{tabular*}}
+\smallnote{A faixa inclui 247.699 pixels a menos de 4 m e até 37,5 cm acima ou abaixo do drone. Falha significa medida inválida, ausente ou superestimada em mais de 0,50 m. O fluxo esparso falhou em 99,98\% da faixa. Traço indica ausência de amostras. Essas taxas não representam probabilidades de colisão.}
+
+\newpage
+\heading{03 \quad TEMPO DE RESPOSTA}{O que a latência representa em voo}
+
+A bancada usou um AMD Ryzen 7 5700U, ONNX Runtime 1.32.0 com quatro
+\emph{threads} e OpenCV 5.1.0 com uma. Após o aquecimento, cada método
+processou cada par três vezes, em ordem alternada. Os 72 tempos por método
+incluem preparação, inferência e pós-processamento. Na fusão, a rede e o
+fluxo rodam em sequência.
+
+\sub{Tempo de processamento por observação}
+{\small\sffamily
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+Método & P95 em escala linear & P50 (ms) & P95 (ms) & FPS\\\midrule
+Rede & \barplot{ink}{68.84} & 282,5 & 291,7 & 3,52\\
+Fluxo & \barplot{sea}{7.53} & 19,0 & 31,9 & 55,07\\
+Fusão & \barplot{clay}{75} & 301,7 & 317,8 & 3,31\\
+\bottomrule
+\end{tabular*}}
+\smallnote{P50 é a mediana. P95 é o percentil 95 dos tempos observados. FPS é o inverso do tempo médio em segundos. O P95 não representa um limite máximo garantido.}
+
+\sub{Deslocamento durante o processamento}
+Com velocidade constante $v$ e tempo $t$, a distância é $d=vt$. A tabela usa
+o P95 de cada método. São valores calculados, sem ensaio de frenagem.
+
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Velocidade & YOLO26n Depth & Fluxo óptico & Fusão\\\midrule
+0,5 m/s & 14,6 cm & 1,6 cm & 15,9 cm\\
+1,0 m/s & 29,2 cm & 3,2 cm & 31,8 cm\\
+2,0 m/s & 58,3 cm & 6,4 cm & 63,6 cm\\\bottomrule
+\end{tabular*}
+
+\note{\textbf{O que falta medir.} A 1 m/s, o drone percorreria 31,8 cm durante
+o processamento da fusão. Exposição, transmissão, filas, decodificação,
+comando, atuação e frenagem ampliam a distância necessária. Não há dados
+suficientes para fixar uma velocidade de voo segura.}
+
+\sub{Viabilidade de execução a bordo}
+O SDK 2.0 disponibiliza comandos, vídeo e telemetria por Wi-Fi [3].
+A documentação consultada não oferece uma interface para instalar a rede
+no processador de fábrica. Um módulo adicional exigiria avaliar massa,
+alimentação, dissipação de calor, acesso à câmera e comunicação com o controle.
+
+O sensor frontal ToF multizona [4] fica registrado para uma etapa futura, sem instalação nesta versão. A página 7 traz o ensaio com FastDepth [5]. O NanoFlowNet [6] é outra opção para investigar fluxo denso em hardware compatível. O desempenho de outras plataformas não se transfere
+automaticamente ao Tello EDU.
+
+\newpage
+\heading{04 \quad AUDITORIA DO SARD}{O que as anotações permitem aprender}
+
+O SARD original foi desenvolvido para localizar pessoas em cenas aéreas
+de busca e salvamento [7, 8]. A cópia examinada é a versão 1 do Kaggle
+publicada por Nikolas Gegenava [9]. Ela corresponde à exportação Roboflow
+v17, \texttt{TILES\_3x3} [10]. O pacote descreve atores em situações simuladas,
+imagens de um DJI Phantom 4A e redimensionamento para $640\times640$
+com ajuste de proporções. As contagens referem-se a recortes.
+
+\sub{Inventário verificado diretamente no arquivo ZIP}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Divisão & Imagens & Prefixos & Caixas & Sem caixas & Na borda\\\midrule
+Treino & 4.041 & 1.387 & 5.229 & 571 & 1.559\\
+Validação & 1.144 & 396 & 1.463 & 177 & 452\\
+Teste & 570 & 197 & 732 & 84 & 204\\\midrule
+\textbf{Total} & \textbf{5.755} & \textbf{1.980} & \textbf{7.424} & \textbf{832} & \textbf{2.215}\\\bottomrule
+\end{tabular*}
+\smallnote{Prefixo é o trecho do nome anterior a \texttt{.rf.}, usado como aproximação da imagem de origem. Na borda estão as caixas a até um pixel de qualquer limite do recorte. As 7.424 caixas não equivalem a 7.424 indivíduos distintos.}
+
+\sub{Integridade e independência}
+O programa decodificou todas as imagens e verificou a presença de um arquivo
+de rótulos por imagem. Todos os registros seguem a convenção YOLO com classe
+0, centro e dimensões normalizados. Não foram encontradas caixas fora do
+quadro, caixas exatamente repetidas na mesma imagem ou imagens com os mesmos
+pixels decodificados. Nenhum prefixo apareceu em divisões diferentes.
+
+Vídeos podem produzir quadros visualmente próximos, mesmo com nomes distintos.
+A separação por prefixo não demonstra independência por voo, local ou ator.
+Para uma validação externa, reservar voos inteiros e controlar repetições de
+cenário. Inspecionar os 832 recortes vazios antes de considerá-los negativos.
+
+\sub{Tamanho e truncamento}
+Das caixas, 1.106 têm área inferior a $32^2$ pixels, 5.270 estão entre
+$32^2$ e $96^2$ pixels, sem incluir o limite superior, e 1.048 têm pelo menos
+$96^2$ pixels. As 2.215 caixas junto à borda (29,84\%) podem conter partes
+de uma pessoa. O contato com a borda é um indício, não a confirmação de corte.
+O centro de uma caixa parcial pode deslocar a posição estimada no solo.
+
+\note{\textbf{Proveniência.} O catálogo do Kaggle informa MIT. O arquivo
+\texttt{data.yaml} registra \emph{Private} e o \texttt{README.dataset.txt} indica
+\emph{undefined}. A autorização de uso e redistribuição deve ser esclarecida
+com os titulares antes de publicar imagens ou modelos derivados. Este
+relatório apresenta estatísticas agregadas.}
+
+\newpage
+\heading{05 \quad DETECÇÃO DE PESSOAS}{Pessoas pequenas e detecções perdidas}
+
+Avaliamos o YOLOv8n com pesos COCO, sem treinamento no SARD. O modelo
+recebeu os 570 recortes de teste com resolução de 640 pixels. Apenas a
+classe \emph{person} foi comparada com \emph{human}. A avaliação utilizou
+Ultralytics 8.4.243, lote de quatro imagens, confiança mínima de 0,001 para
+a curva de precisão e revocação e supressão de caixas com IoU de 0,50 [11]. O mAP foi calculado pelo avaliador nativo do Ultralytics.
+
+\sub{Qualidade das caixas previstas}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Detector e conjunto & mAP@50 & mAP@75 & mAP@90 & mAP@50--95\\\midrule
+Pilar no Gazebo & 100,00\% & 100,00\% & 100,00\% & 98,01\%\\
+Pessoa no SARD & 41,67\% & 17,65\% & 1,69\% & 19,98\%\\\bottomrule
+\end{tabular*}
+\smallnote{IoU é a área da interseção dividida pela área da união das caixas. Cada tarefa possui uma classe, portanto mAP equivale ao AP daquela classe. O mAP@90 requer IoU de 0,90. O mAP@50--95 agrega dez limiares espaçados em 0,05. Os detectores e as cenas diferem entre as linhas.}
+
+O detector do pilar foi treinado para o objeto sintético conhecido e obteve
+precisão de 99,87\% e revocação de 100\% no ponto selecionado pelo avaliador.
+Esse resultado não mede o desempenho de busca de pessoas ou o erro em metros.
+
+\sub{Pessoas localizadas em um limiar fixo}
+Com confiança mínima de 0,25 e IoU mínima de 0,50, associamos previsões às
+anotações em ordem decrescente de confiança, uma vez por caixa. Houve
+\textbf{94 acertos, 4 falsos positivos e 638 omissões}. A precisão foi
+95,92\%, a revocação 12,84\% e o F1 22,65\%. Nenhuma das 84 imagens sem
+caixas no teste gerou uma detecção nesse limiar.
+
+{\small\sffamily
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrr@{}}
+\toprule
+Área da caixa & Revocação em escala de 0 a 100\% & Acertos & Taxa\\\midrule
+Pequena & \barplot{clay}{0} & 0 / 116 & 0,00\%\\
+Média & \barplot{ink}{8.99} & 61 / 509 & 11,98\%\\
+Grande & \barplot{sea}{23.13} & 33 / 107 & 30,84\%\\\bottomrule
+\end{tabular*}}
+
+\note{\textbf{Implicação para a busca.} Das 98 previsões emitidas, 94
+corresponderam a pessoas anotadas. Ainda assim, o detector deixou passar
+cerca de sete em cada oito anotações. Treinar para a perspectiva aérea e
+avaliar a revocação por tamanho são prioridades antes de usar o detector
+para orientar uma verificação em campo.}
+
+\sub{Comparações seguintes}
+As páginas seguintes comparam modelos sem ajuste, recortes sobrepostos e um
+piloto supervisionado. Mantivemos o conjunto de teste e os limiares fixos.
+Os resultados são exploratórios, pois o mesmo teste foi consultado em
+várias comparações. A decisão final exige voos independentes.
+
+\newpage
+\heading{06 \quad REGISTRO DE ALTERAÇÕES}{Detecção no SARD antes e depois}
+
+Os cinco experimentos usaram os mesmos 570 recortes e 732 anotações.
+A precisão e a revocação usam confiança 0,25 e IoU 0,50. O mAP agrega
+limiares de confiança. As colunas percentuais estão em escala de 0 a 100.
+VP e FP são contagens de verdadeiros e falsos positivos.
+
+{\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+& & & & & \multicolumn{3}{c}{mAP (\%)}\\
+\cmidrule(l){6-8}
+Modelo & VP & FP & Prec. & Rev. & @50 & @90 & @50--95\\\midrule
+YOLOv8n & 94 & 4 & 95,92 & 12,84 & 41,67 & 1,69 & 19,98\\
+YOLO26n & 89 & 4 & 95,70 & 12,16 & 43,11 & 1,72 & 20,74\\
+YOLO26s & 253 & 11 & 95,83 & 34,56 & \textbf{63,28} & \textbf{2,63} & \textbf{34,10}\\
+26n com recortes & 119 & 19 & 86,23 & 16,26 & 37,80 & 1,38 & 18,77\\
+26n após piloto & 302 & 237 & 56,03 & \textbf{41,26} & 44,20 & 0,20 & 17,03\\
+\bottomrule
+\end{tabular*}}
+
+\sub{Diferenças por intervenção}
+{\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Mudança & VP & FP & Rev. (p.p.) & mAP@50--95 (p.p.)\\\midrule
+v8n para 26n & $-5$ & 0 & $-0,68$ & $+0,76$\\
+v8n para 26s & $+159$ & $+7$ & $+21,72$ & $+14,12$\\
+26n para 26n com recortes & $+30$ & $+15$ & $+4,10$ & $-1,97$\\
+26n para 26n após piloto & $+213$ & $+233$ & $+29,10$ & $-3,71$\\
+\bottomrule
+\end{tabular*}}
+\smallnote{Diferenças calculadas com valores sem arredondamento. As três primeiras redes usam pesos COCO. O piloto e a divisão em recortes são experimentos separados.}
+
+\sub{Efeito do tamanho da pessoa}
+Entre as 116 caixas pequenas, o v8n e o 26n genéricos tiveram zero acertos.
+O 26s encontrou 9, o 26n com recortes encontrou 1 e o piloto encontrou 35.
+Entre as 107 caixas grandes, o piloto encontrou 11 e o 26s encontrou 73.
+
+O ensaio com recortes usou o mecanismo nativo do Ultralytics, com quatro
+janelas de 400 pixels por imagem, sobreposição configurada em 20\% e fusão
+das previsões na imagem de origem. O resultado mede essa configuração
+específica. Não utilizamos o pacote SAHI nem produzimos máscaras artificiais.
+
+\note{\textbf{Modelo de referência para o próximo treino.} O YOLO26s teve
+o maior F1 (50,80\%) e o melhor mAP@50--95. O piloto alcançou F1 de
+47,52\%. A melhora de revocação veio acompanhada de 237 falsos positivos,
+incluindo detecções em 9 dos 84 recortes vazios. Nenhum dos modelos atende
+sozinho ao objetivo de identificar pessoas em toda a área.}
+
+\newpage
+\heading{07 \quad REGISTRO DE ALTERAÇÕES}{Distância, dimensões e tempo até contato}
+
+\sub{FastDepth em relação à rede e à fusão}
+O ensaio adicional usa o modelo ONNX FastDepth do repositório PINTO 146
+[12], entrada RGB $320\times256$ normalizada para $[0,1]$, sem reajuste
+pela referência. A saída bruta foi interpretada em metros e redimensionada
+para a câmera. A tabela compara os mesmos 24 quadros finais. O modelo
+exportado pode diferir do original do MIT. A escala precisa de validação
+na câmera de destino.
+
+{\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Método & MAE (m) & RMSE (m) & MAE comum (m) & P95 (ms) & Falhas\\\midrule
+YOLO26n Depth & 1,436 & 2,322 & 1,350 & 291,7 & 3,77\%\\
+Fusão & 1,154 & 2,228 & 0,994 & 317,8 & 3,99\%\\
+FastDepth & 2,473 & 3,229 & 2,203 & 19,8 & 14,49\%\\
+\bottomrule
+\end{tabular*}}
+
+O FastDepth cobriu 100\% das referências válidas. Em relação ao YOLO26n
+Depth, o P95 diminuiu 271,9 ms e o MAE aumentou 1,037 m. As falhas na faixa
+subiram 10,71 pontos percentuais. Os tempos foram medidos em execuções
+separadas na mesma CPU. A resolução menor também influencia a comparação.
+
+\sub{Pilar sem dimensões fornecidas ao estimador}
+Antes, o ajuste usava diâmetro de 0,80 m e altura de 1,80 m. Agora, um
+segundo ajuste de mínimos quadrados estima simultaneamente centro no solo,
+raio e altura. Usa as quatro bordas da caixa, os parâmetros da câmera, a
+pose e a hipótese de cilindro vertical em piso plano. Foram reutilizadas
+as detecções do teste anterior. Quatro caixas truncadas foram rejeitadas.
+
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Erro absoluto médio em 38 caixas & Modelo anterior & Novo ajuste\\\midrule
+Posição horizontal do centro & 4,61 cm & 5,84 cm\\
+Distância horizontal à superfície & --- & 5,10 cm\\
+Diâmetro & fornecido & 1,91 cm\\
+Altura & fornecida & 0,72 cm\\\bottomrule
+\end{tabular*}
+
+O custo observado foi de 1,24 cm a mais no erro de posição. O painel exibe
+as novas medidas quando disponíveis. A navegação conserva a margem anterior.
+As 38 caixas representam um único tipo e tamanho de pilar.
+
+\sub{Sensibilidade do tempo até contato (TTC)}
+Para aproximação frontal uniforme, estimamos $T=d_2\Delta t/(d_1-d_2)$
+somente se $d_1>d_2$. Simulamos três cilindros, quatro distâncias de 3 a 6 m,
+velocidade de 1 m/s e intervalo de 0,4 s. Sem ruído, as 120 projeções
+recuperaram os tempos por construção. Com ruído gaussiano de 2 pixels por
+borda, 119 estimativas foram válidas, com MAE de 1,67 s e P95 do erro de
+3,48 s. O TTC permanece fora do controle de voo.
+
+\newpage
+\heading{08 \quad REGISTRO DE ALTERAÇÕES}{Da caixa azul aos manequins no Gazebo}
+
+Na bancada anterior, a câmera identificava uma caixa azul de 20 cm. A nova
+cena contém figuras humanas estáticas com membros articulados. As imagens
+abaixo são capturas reais da câmera virtual inferior. A posição de criação
+orientou a bancada e a pontuação, sem entrar no detector.
+
+\IfFileExists{cenas/lying-0.png}{\def\scenePath{cenas}}{\def\scenePath{../artifacts/victim-scenes}}
+\newcommand{\photo}[2]{\begin{minipage}{.319\linewidth}\centering
+\includegraphics[width=\linewidth]{\scenePath/#1.png}\\[-1pt]
+{\footnotesize\sffamily #2}\end{minipage}}
+\IfFileExists{\scenePath/lying-0.png}{
+\photo{lying-0}{Deitada}\hfill\photo{seated-0}{Sentada, corte da cabeça}\hfill\photo{seated-1}{Sentada, segunda vista}\par
+\photo{standing-0}{Em pé}\hfill\photo{occluded-0}{Oclusão parcial}\hfill\photo{tree-0}{Próxima à árvore}\par
+\photo{multiple-0}{Duas pessoas, vista 1}\hfill\photo{multiple-1}{Duas pessoas, vista 2}\hfill\photo{empty-0}{Sem vítima}\par
+}{\smallnote{As nove vistas estão em \texttt{artifacts/victim-scenes/}.}}
+
+\sub{Marcador visual e detecção aprendida}
+O método controlado ajusta a geometria do capacete esférico magenta de
+raio conhecido. Ele confirmou seis dos sete capacetes nas primeiras vistas
+de cada pessoa e o sétimo após reenquadrar a pessoa sentada. O erro XY
+médio foi 1,17 cm, contra 0,28 cm no único exemplo histórico da caixa.
+A diferença de aproximadamente 0,89 cm é descritiva, com amostras distintas.
+O caso vazio permaneceu sem marcação.
+
+Nas mesmas imagens, o YOLO26s gerou seis localizações, incluindo duas para
+a única pessoa parcialmente oculta. O piloto gerou duas, uma na cena em pé
+e outra perto da árvore. Ambos ficaram sem detecções na cena vazia. O
+centro projetado da caixa e o ponto sob o capacete são alvos geométricos
+diferentes. Esses ensaios não validam reconhecimento ou geolocalização em
+voo real.
+
+\newpage
+\heading{09 \quad TREINO SUPERVISIONADO}{Como preparar e treinar com o SARD}
+
+\sub{1. Conferir os dados e a tarefa}
+Cada imagem tem um arquivo de texto com uma linha por pessoa. São cinco
+campos por linha, classe 0, centro horizontal, centro vertical, largura e
+altura, com as quatro medidas normalizadas. A classe é suficiente para
+detecção por caixas. Segmentação exigiria máscaras ou polígonos. O SARD
+não fornece rótulos clínicos. As divergências de licença constam na página 4.
+
+\sub{2. Separar o desenvolvimento e o teste}
+Use as 4.041 imagens de treino para atualizar pesos e as 1.144 de validação
+para selecionar o melhor modelo. Preserve as 570 imagens de teste para
+avaliação. Antes de ampliar o piloto, confira amostras de rótulos vazios,
+figuras parcialmente cortadas, iluminação e exemplos semelhantes entre
+divisões. Registre o hardware e mantenha os dados de teste fora do ajuste.
+
+\sub{3. Entender o piloto realizado}
+Inicializamos o YOLO26n com pesos COCO. Mantivemos congeladas as dez primeiras
+camadas e atualizamos as demais por AdamW com taxa inicial de 0,001, lote
+8 e semente 2026 [13]. O piloto usou 512 recortes de treino, 192 de
+validação, entrada de 320 pixels e quatro épocas em CPU. Foram cerca de
+191 segundos de treino com validação. O teste final usou entrada de 640
+pixels para todos os detectores.
+
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Validação do piloto & Época 1 & Época 2 & Época 3 & Época 4\\\midrule
+mAP@50 (\%) & 48,76 & 53,06 & 59,72 & 59,86\\
+mAP@50--95 (\%) & 19,02 & 20,37 & 26,34 & 27,12\\\bottomrule
+\end{tabular*}
+
+\sub{4. Reproduzir e planejar a próxima comparação}
+O diretório local está preparado. No ambiente indicado na página seguinte,
+os comandos abaixo repetem o piloto e geram uma tabela de diferenças em
+LaTeX junto ao JSON. Use uma saída distinta a cada rodada.
+
+{\small
+\begin{verbatim}
+D=artifacts/sard
+python scripts/evaluate_sard.py "$D/SARD.zip" --train "$D" \
+  --weights models/yolo26n.pt --pilot --epochs 4 \
+  --reference "$D/yolo26n.json" --output "$D/repeticao.json"
+\end{verbatim}
+}
+Para o treino completo, retire a opção do piloto. O programa passa a usar
+640 pixels e libera todos os pesos. Compare o 26s e o 26n com o mesmo
+protocolo. Um experimento de 50 épocas é uma proposta, não um resultado.
+Use a validação para escolher o limiar e avalie alarmes por minuto em novos
+vídeos. A execução em CPU funciona. CUDA requer uma instalação compatível
+de PyTorch e GPU disponível.
+
+\newpage
+\heading{10 \quad APLICAÇÃO E FONTES}{Da detecção à localização no solo}
+
+A câmera inferior pode usar o marcador geométrico ou, com
+\texttt{--person-model}, um detector de pessoas. Duas observações consistentes
+confirmam um candidato. A projeção no solo do centro da caixa é uma
+aproximação, especialmente frágil para pessoas em pé. A posição do alvo
+não é consultada no simulador durante a missão.
+
+O mapa acompanha múltiplos candidatos. O arquivo \texttt{artifacts/missao-gps.json}
+preserva somente \texttt{inicio\_voo} e a primeira \texttt{vitima} confirmada,
+com latitude, longitude e altura sobre o solo. Sem confirmação, \texttt{vitima}
+permanece \texttt{null}. A origem é fictícia. Não houve envio ao Go2 EDU.
+
+\sub{Reprodução no ambiente do projeto}
+{\small Na raiz do repositório, use o interpretador do ambiente
+\texttt{third\_party/depth-bench}. Os pares do Gazebo e o conjunto do pilar
+devem estar preparados conforme \texttt{docs/perception-evaluation.md}.
+Substitua \texttt{SARD.zip} pelo arquivo da versão 1 do Kaggle.}
+\begin{small}
+\begin{verbatim}
+source third_party/depth-bench/bin/activate
+python scripts/evaluate_rgb_depth.py --compare --repeats 3
+python scripts/prepare_yolo_pillar.py --map
+python scripts/evaluate_sard.py SARD.zip --weights models/yolov8n.pt
+\end{verbatim}
+\end{small}
+\smallnote{\raggedright Em \texttt{artifacts/}, consulte
+\texttt{depth-comparison/comparison.json}, \texttt{yolo-pillar/test-ap.json} e
+\texttt{sard-analysis.json}. Identificadores SHA-256 abreviados do ZIP e do
+YOLOv8n COCO, respectivamente, \texttt{bbad3c3579256b75} e \texttt{f59b3d833e2ff32e}.}
+
+\sub{Referências e dados}
+{\small\setlength{\parskip}{3pt}
+\src{[1]}{Ultralytics. \emph{Monocular Depth Estimation with YOLO26}}{https://docs.ultralytics.com/tasks/depth/}
+\src{[2]}{\emph{Video Depth Estimation by Fusing Flow-to-Depth Proposals}. 2019. Fundamento da abordagem multivista}{https://arxiv.org/abs/1912.12874}
+\src{[3]}{Ryze Tech. \emph{Tello SDK 2.0 User Guide}. 2018}{https://dl-cdn.ryzerobotics.com/downloads/Tello/Tello\%20SDK\%202.0\%20User\%20Guide.pdf}
+\src{[4]}{\emph{Robust and Efficient Depth-based Obstacle Avoidance for Autonomous Miniaturized UAVs}. 2022}{https://arxiv.org/abs/2208.12624}
+\src{[5]}{Wofk et al. \emph{FastDepth: Fast Monocular Depth Estimation on Embedded Systems}. 2019}{https://arxiv.org/abs/1903.03273}
+\src{[6]}{Bouwmeester et al. \emph{NanoFlowNet: Real-time Dense Optical Flow on a Nano Quadcopter}. 2022}{https://arxiv.org/abs/2209.06918}
+\src{[7]}{Šambolek e Ivašić-Kos. \emph{Automatic Person Detection in Search and Rescue Operations Using Deep CNN Detectors}. IEEE Access, 2021}{https://doi.org/10.1109/ACCESS.2021.3063681}
+\src{[8]}{Šambolek e Ivašić-Kos. \emph{Search and Rescue Image Dataset for Person Detection}. IEEE DataPort, 2022}{https://doi.org/10.21227/ahxm-k331}
+\src{[9]}{Gegenava, N. \emph{SARD -- Search And Rescue Dataset}. Kaggle, v1, 2025}{https://www.kaggle.com/datasets/nikolasgegenava/sard-search-and-rescue/code}
+\src{[10]}{Roboflow Universe. \emph{Sard}, versão 17, TILES\_3x3}{https://universe.roboflow.com/datasets-pdabr/sard-8xjhy/dataset/17}
+\src{[11]}{Ultralytics. \emph{Validate YOLO Models and Interpret Detection Metrics}}{https://docs.ultralytics.com/modes/val/}
+\src{[12]}{PINTO Model Zoo. FastDepth 146, conversão ONNX}{https://github.com/PINTO0309/PINTO_model_zoo/tree/main/146_FastDepth}
+\src{[13]}{Ultralytics. Ajuste fino de modelos YOLO}{https://docs.ultralytics.com/guides/finetuning-guide/}
+}
+\end{document}

@@ -57,7 +57,7 @@ def main():
     result = {'success':False,'fixture_xy_scoring_only':truth[:2]}
     try:
         with (output/'gazebo.log').open('w') as log:
-            server = subprocess.Popen(['gz','sim','-s','-r',str(world)],stdout=log,
+            server = subprocess.Popen(['gz','sim','-s','-r','--headless-rendering',str(world)],stdout=log,
                                       stderr=subprocess.STDOUT,start_new_session=True)
         node = CommandNode()
         nav = Navigator(node,1.6,(-9,6,-7,6),depth_source=source,recorder=recorder)
@@ -85,7 +85,7 @@ def main():
         camera(truth[0],truth[1],yaw)
         assert not nav.target_tracker.payload(), 'One frame incorrectly confirmed target'
         nav.look((truth[0],truth[1],1.6),yaw)
-        assert nav.target_tracker.confirmed is not None, 'Visible blue box was not found'
+        assert nav.target_tracker.confirmed is not None, 'Visible helmet was not found'
         camera(truth[0]+.35,truth[1]-.25,yaw+.6)
         wait_for(lambda: layer.latest is not None and layer.latest.get('targets') and
                  layer.latest['targets'][0]['observations'] >= nav.target_tracker.confirmed['observations'])
@@ -99,7 +99,7 @@ def main():
         axes[0].imshow(rgb)
         x1,y1,x2,y2 = target['bbox']
         axes[0].add_patch(Rectangle((x1,y1),x2-x1,y2-y1,fill=False,edgecolor='deepskyblue',linewidth=2))
-        axes[0].set_title('Blue box found in downward RGB')
+        axes[0].set_title('Victim marker found in downward RGB')
         axes[0].axis('off')
         boundary = [*polygon,polygon[0]]
         ax.plot(*np.array(boundary).T,':',color='seagreen')

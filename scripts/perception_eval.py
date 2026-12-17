@@ -48,16 +48,11 @@ def depth_metrics(estimated, reference, *, intrinsics=None, position=None, quate
 
 def depth_world_image(depth, intrinsics, position, quaternion):
     """Reference-only diagnostic projection; preserves pixel correspondence."""
-    from depth_navigation import CAMERA_OFFSET, CAMERA_PITCH, rotation
-    fx, fy, cx, cy = intrinsics
-    v, u = np.mgrid[:depth.shape[0], :depth.shape[1]]
-    rays = np.stack((np.ones_like(u), -(u-cx)/fx, -(v-cy)/fy), axis=-1)
-    c, s = np.cos(CAMERA_PITCH), np.sin(CAMERA_PITCH)
-    pitch = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
-    rot = rotation(quaternion)
-    rays = rays @ pitch.T @ rot.T
+    from depth_sources import camera_rays
+    v, u = np.indices(depth.shape)
+    origin, rays = camera_rays(u, v, intrinsics, position, quaternion)
     valid_depth = np.where(np.isfinite(depth), depth, np.nan)
-    return valid_depth[..., None]*rays + CAMERA_OFFSET @ rot.T + np.asarray(position)
+    return valid_depth[..., None]*rays + origin
 
 
 class EvaluationRecorder:
@@ -160,7 +155,7 @@ def summarize(directory, *, near_distance=2., miss_margin=.5):
             'processing_p95_s': float(np.percentile(timings, 95)) if timings else None,
             'localization_drift_m': None, 'localization_status': 'simulator pose only; camera localization not evaluated',
             'coverage': next((event for event in reversed(coverage) if event['action']=='complete'), None),
-            'targets': [targets[-1]['target']] if targets else []}
+            'targets': list({t['target']['id']:t['target'] for t in targets}.values())}
 
 
 def main():

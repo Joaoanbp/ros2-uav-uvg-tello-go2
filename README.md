@@ -21,11 +21,55 @@ general obstacle avoidance, or a Go2 walking controller.
 | Obstacle avoidance | Incremental occupancy map, inflated safety margin, A* and checked corner rounding |
 | Adaptive coverage | Observed ground grid, flexible lane selection and cleanup of missed patches |
 | ROI selection | Circle, star, reproducible irregular polygon, or a polygon drawn in the browser |
-| Small search target | One blue box spawned randomly inside the selected ROI on each launch |
-| Blue-target identification and estimated position | Controlled blue-color detection, calibrated RGB position estimate and a persistent minimap marker |
+| Simulated rescue scenes | Lying, seated, standing, partially occluded, near a tree, two people or empty |
+| Victim localization | Calibrated helmet marker or experimental YOLO person model, with persistent map tracks |
 | Camera localization and physical autonomous search | Not implemented or validated |
 | Physical Tello connection, front-video/YOLO and short hover tests | Separate hardware test entry point added; offline tests only, aircraft validation pending |
 | Target handoff to Go2 EDU | Planned; no target message or autonomous ground mission yet |
+
+## Simulated Tello EDU GPS
+
+The Tello-only Gazebo world publishes a simulated 10 Hz NavSat fix on
+`/tello/gps` (Gazebo Transport). The dashboard shows latitude, longitude,
+altitude and height above flat ground. The synthetic WGS84 origin is
+−23°, −46°, 100 m. Edit `spherical_coordinates` in
+`simulation/worlds/tello_only.sdf` to change it. Keep X east, Y north and
+heading zero. The simulator pose still drives navigation. GPS noise is disabled.
+
+Each simulated flight replaces `artifacts/missao-gps.json`. Use
+`mission.py --gps-json PATH` to change the destination. Previews and dry runs
+leave the last flight intact. The file contains two points, each with
+`latitude`, `longitude` in degrees and `altura_m` above the simulated ground.
+
+- `inicio_voo` comes from NavSat after positioning at home, before ascent
+  (sensor center at 0.09 m). Both fields start null while waiting for GPS.
+- `vitima` stays null until the downward RGB tracker confirms the simulated
+  first victim candidate. Each accepted update converts the averaged local estimate to
+  WGS84 using a local tangent approximation, with ground height 0 m.
+  This candidate represents a possible victim. No Go2 communication occurs.
+
+See the [optical flow experiment and YOLO26n Depth review](artigos-papers/deteccao_obstaculos.md#fluxo-óptico-e-yolo26n-depth-no-tello-edu).
+
+## Rescue experiments and training
+
+The [experimental report](docs/relatorio-tello-sard.pdf) includes measurements,
+Gazebo views and changes from each baseline. See the [SARD training guide](docs/yolo-rgb-navigation.md#treino-supervisionado-no-sard)
+for dataset preparation and per-run LaTeX comparisons.
+
+## Depth and detection benchmarks
+
+The [three-mode comparison](docs/perception-evaluation.md#comparação-de-yolo26n-depth-fluxo-óptico-e-fusão)
+evaluates YOLO26n Depth, sparse optical flow and scale fusion on matching
+Gazebo pairs. In the prepared workspace run
+
+```bash
+OPENBLAS_NUM_THREADS=1 third_party/depth-bench/bin/python scripts/evaluate_rgb_depth.py --compare --repeats 3
+third_party/depth-bench/bin/python scripts/prepare_yolo_pillar.py --map
+```
+
+Open `artifacts/depth-comparison/comparison.html` for the maps and timing
+results. Box mAP is evaluated separately on the pillar test split. These CPU
+experiments have no flight authority and do not run on the physical Tello.
 
 ## Quick start — prepared workspace
 
@@ -51,11 +95,11 @@ The default world contains:
 
 - An orange/black pillar, **0.8 m in diameter and 1.8 m high**. These dimensions
   are an explicit ranging prior; its position is not supplied to navigation.
-- A blue box, **20 × 20 × 15 cm**, on the floor at a fresh random location. Its
-  full footprint stays inside the ROI, clear of the pillar and takeoff point.
-  It appears on the minimap as a cyan star after two consistent downward RGB
-  detections, with its estimated world X/Y position and a 20 cm uncertainty ring.
-  Its spawn coordinates are not provided to the detector. Go2 handoff remains pending.
+- A static human mannequin lying inside the ROI, with a high-visibility
+  magenta helmet. Select another scene with `--victim-scene`. See the
+  [scene and training guide](docs/yolo-rgb-navigation.md#cenários-de-resgate).
+  The first confirmed candidate is saved to GPS. All candidates appear on
+  the map. No coordinates are transmitted to the Go2.
 
 The launcher reuses the installed Docker environment; it does not rebuild or
 pull images. Scripts and models are bind-mounted at `/workspace`.
@@ -136,7 +180,7 @@ exit
 This captures independent training/validation/test RGB views, fine-tunes the
 small pillar detector, and checks its metric position estimates. Offline
 fixture geometry supplies training labels and scoring only. The training
-fixture does not contain the new blue search target.
+fixture does not contain the rescue mannequin.
 
 The process creates:
 
@@ -169,7 +213,7 @@ commands use `simulation.sh {run,check,demo}` and `demo_mission.py {combined,go2
 ./scripts/zigzag.sh --shape random --radius 4 --seed 123
 ```
 
-`--seed` reproduces the irregular polygon. The blue target is randomized
+`--seed` reproduces the irregular polygon. The mannequin position is randomized
 independently on every launch.
 
 For a hand-drawn ROI:
@@ -296,18 +340,13 @@ purple.
 
 ### Search-target marker
 
-The small blue box is detected separately from the YOLO pillar using blue-color
-segmentation, shape and projected-size checks. Two distinct synchronized RGB
-frames must agree on its position before it appears on the minimap. Camera
-calibration, the measured drone pose and the known 15 cm box height estimate its
-XY position in `tello_only/world`. The marker stays on the map after the camera
-looks away. No simulator object pose is read during detection.
-
-This detector is specific to the blue fixture in the controlled scene. The
-20 cm ring is a display allowance, not a calibrated statistical confidence
-bound. With `--evaluation-dir`, target estimates and supporting downward RGB
-frames are saved. The detection does not change the coverage route or send a
-Go2 command.
+The default simulation marker is the spherical helmet. RGB segmentation,
+calibration and known helmet radius estimate the ground location beneath it.
+Use `--person-model` for the independent YOLO detector with a flat-ground
+approximation. Two consistent observations are required. These experiments
+do not classify distress or change the flight route. The displayed 20 cm
+ring applies to the marker baseline only. The
+[report](docs/relatorio-tello-sard.pdf) includes limitations and measurements.
 
 **Adaptive mode does not enforce the nominal overlap on every flown pass.**
 For repeated nominal lanes, select:
@@ -400,9 +439,8 @@ docker compose -f docker/compose.yaml exec robotics \
 - Obstacle perception is validated for one known, static pillar on a flat floor.
   Unknown objects, wires, vegetation, transparency and moving obstacles require
   additional perception and validation. Missing a detection does not certify free space.
-- Blue-target detection uses color, shape and known height. Other blue objects
-  can be ambiguous; a general search-and-rescue target requires a suitable model
-  and separate validation. Random spawn coordinates remain evaluation truth only.
+- Helmet tracking is a controlled marker test. YOLO treats people as
+  candidates for verification. The simulated figures differ from the SARD photos.
 - Coverage measures geometric camera visibility at the grid resolution. It does
   not certify recognition of a search target in every image or at every location.
 - Localization still uses the simulator pose. Physical Tello video, telemetry,
@@ -421,7 +459,7 @@ docker compose -f docker/compose.yaml exec robotics \
 | Drone holds position | Read the reported stop reason: RGB/pose freshness, image quality, ranging consistency or validation approval |
 | RGB-D world refused | Use the ROI launcher for the RGB-only world; select `--depth-source gazebo` explicitly for the baseline |
 | Missing display or Qt authorization | Run in the desktop session and check host `xauth`, `DISPLAY` and `XAUTHORITY`; rebuild the image if Qt packages are missing |
-| ROI too small for the blue box | Use an ROI with enough interior space clear of the pillar and takeoff point |
+| ROI too small for the rescue scene | Use an ROI with enough interior space clear of the pillar and takeoff point |
 | GUI packages conflict with pip packages | Use the launcher, which isolates the Ubuntu Qt stack from the inference worker's Python packages |
 | Docker image/build error | Prepare the image with `docker compose -f docker/compose.yaml up -d --build robotics`; the mission launcher only reuses an existing local image |
 
@@ -433,7 +471,7 @@ docker compose -f docker/compose.yaml exec robotics \
 | `scripts/mission.py` | Shared mission CLI, preview, JSON export and flight execution |
 | `scripts/demo_mission.py`, `scripts/simulation.sh` | Combined-world demonstrations and simulation commands |
 | `scripts/adaptive_coverage.py` | Ground-visibility grid and useful sweep selection |
-| `scripts/yolo_geometry.py`, `scripts/depth_navigation.py`, `scripts/target_perception.py` | RGB ranging, mapping, navigation and blue-target localization |
+| `scripts/yolo_geometry.py`, `scripts/depth_navigation.py`, `scripts/target_perception.py` | RGB ranging, mapping, navigation and victim localization |
 | `scripts/yolo_fixture.py`, `scripts/prepare_yolo_pillar.py` | RGB-only world, random target and offline detector preparation |
 | `scripts/drone_trajetoria.py`, `scripts/drone_camera.py` | Live dashboard and RGB streams |
 | `scripts/zigzag.sh` | Desktop mission launcher, including `--draw` |

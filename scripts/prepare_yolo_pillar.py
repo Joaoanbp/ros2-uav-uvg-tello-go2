@@ -187,12 +187,99 @@ def validate(args):
         raise RuntimeError('YOLO/geometry validation failed; see validation.json')
 
 
+def detection_metrics(dataset):
+    """Use all raw test predictions including negatives, before geometry filtering."""
+    import ultralytics
+    import yaml
+
+    checkpoint = ROOT / 'models/yolo_pillar.pt'
+    # The original data.yaml may have been written inside the Gazebo container.
+    config = yaml.safe_load((dataset / 'data.yaml').read_text())
+    config['path'] = str(dataset)
+    local = dataset / 'evaluation.yaml'
+    local.write_text(yaml.safe_dump(config))
+    result = ultralytics.YOLO(str(checkpoint)).val(
+        data=str(local), split='test', imgsz=320, conf=.001, iou=.5, batch=1, device='cpu',
+        workers=0, plots=False, project=str(dataset / 'runs'), name='test-ap', exist_ok=True)
+    report = {'split': 'test', 'images': len(list((dataset / 'images/test').glob('*.jpg'))),
+              'instances': int(result.nt_per_class.sum()), 'class': 'calibration_pillar',
+              'ultralytics': ultralytics.__version__, 'input_size': 320, 'conf': .001, 'nms_iou': .5,
+              'checkpoint_sha256': hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+              'precision': float(result.box.mp), 'recall': float(result.box.mr),
+              'map50': float(result.box.map50), 'map75': float(result.box.map75),
+              'map90': float(result.box.all_ap[:, 8].mean()) if len(result.box.all_ap) else 0.,
+              'map50_95': float(result.box.map), 'ms_per_image': result.speed}
+    text = json.dumps(report, indent=2, allow_nan=False)
+    (dataset / 'test-ap.json').write_text(text + '\n')
+    print(text)
+
+
+def geometry_comparison(dataset):
+    from yolo_geometry import camera_transform, size_from_box, time_to_contact
+    predictions = json.loads((dataset / 'validation.json').read_text())['records']
+    records = {r['image']: r for r in json.loads((dataset / 'manifest.json').read_text())['records']
+               if r['split'] == 'test'}
+    rows = []
+    for result in predictions:
+        detection = result['estimate']
+        if not detection:
+            continue
+        record = records[result['image']]
+        pose = record['pose_xyz'], record['pose_xyzw']
+        try:
+            measured = size_from_box(detection['bbox'], record['intrinsics'], *pose, (480, 640))
+        except ValueError:
+            continue
+        truth = record['center_truth_for_evaluation_only']
+        origin = camera_transform(*pose)[0][:2]
+        clearance = math.dist(origin, truth)-PILLAR_RADIUS
+        rows.append(dict(known_xy=math.dist(detection['center'], truth),
+                         fitted_xy=math.dist(measured['center'], truth),
+                         clearance=abs(measured['clearance_m']-clearance),
+                         diameter=abs(measured['diameter_m']-2*PILLAR_RADIUS),
+                         height=abs(measured['height_m']-PILLAR_HEIGHT)))
+    if not rows:
+        raise ValueError('No usable boxes in validation set')
+    # Synthetic approaches, never treat unrelated test images as a video.
+    rng = np.random.default_rng(2026)
+    pose = (0, 0, 1.6), (0, 0, 0, 1)
+    intrinsics = (381.36,381.36,320.,240.)
+    origin = camera_transform(*pose)[0]
+    trials = []
+    for diameter, height in [(.45, 1.25), (.8, 1.8), (1.1, 1.4)]:
+        for distance in (3., 4., 5., 6.):
+            for noise in (0., 2.):
+                for repeat in range(10):
+                    estimates = []
+                    for shift in (.4, 0.):
+                        center = [origin[0]+distance+diameter/2+shift, 0]
+                        box = cylinder_bbox(center, intrinsics, *pose, radius=diameter/2, height=height)
+                        box += rng.normal(0, noise, 4)
+                        try:
+                            estimates.append(size_from_box(box, intrinsics, *pose, (480,640))['clearance_m'])
+                        except ValueError:
+                            break
+                    ttc = time_to_contact(*estimates, .4) if len(estimates)==2 else None
+                    trials.append(dict(noise=noise, truth_s=distance, estimate_s=ttc))
+    report = dict(detections=sum(bool(r['estimate']) for r in predictions), usable=len(rows),
+                  mae_m={k:float(np.mean([r[k] for r in rows])) for k in rows[0]}, ttc=[])
+    for noise in (0.,2.):
+        cases = [r for r in trials if r['noise']==noise]
+        errors = [abs(r['truth_s']-r['estimate_s']) for r in cases if r['estimate_s'] is not None]
+        report['ttc'].append(dict(noise_px=noise, total=len(cases), valid=len(errors),
+                                  mae_s=float(np.mean(errors)), p95_s=float(np.percentile(errors,95))))
+    print(json.dumps(report, indent=2))
+    (dataset / 'geometry-comparison.json').write_text(json.dumps(report, indent=2)+'\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dataset', type=Path, default=ROOT / 'artifacts/yolo-pillar')
     parser.add_argument('--capture', action='store_true')
     parser.add_argument('--train', action='store_true')
     parser.add_argument('--validate', action='store_true')
+    parser.add_argument('--geometry', action='store_true', help='Compare dimensions and synthetic TTC')
+    parser.add_argument('--map', action='store_true', help='Evaluate box mAP including IoU 0.90')
     parser.add_argument('--epochs', type=int, default=30)
     parser.add_argument('--counts', type=int, nargs=3, default=(180, 40, 48))
     args = parser.parse_args()
@@ -203,8 +290,12 @@ def main():
         train(args)
     if args.validate:
         validate(args)
-    if not (args.capture or args.train or args.validate):
-        parser.error('Choose --capture, --train and/or --validate')
+    if args.map:
+        detection_metrics(args.dataset)
+    if args.geometry:
+        geometry_comparison(args.dataset)
+    if not (args.capture or args.train or args.validate or args.map or args.geometry):
+        parser.error('Choose --capture, --train, --validate and/or --map')
 
 
 if __name__ == '__main__':

@@ -186,6 +186,7 @@ class YoloKnownPillar:
             self.last_objects = [{**asdict(self.anchor), 'bbox': tuple(float(v) for v in box),
                                   'confidence': float(confidence), 'measurement_center': None,
                                   'range_status': 'tracked_partial' if partial else 'tracked_static'}]
+            self._measure_for_display(intrinsics, position, quaternion, rgb.shape[:2])
             return occupied_points(self.anchor, position[2])
         if objects:
             measurement = objects[0]
@@ -198,6 +199,57 @@ class YoloKnownPillar:
             self.last_objects = [{**asdict(self.anchor), 'bbox': measurement.bbox,
                                   'confidence': measurement.confidence,
                                   'measurement_center': measurement.center, 'range_status': 'measured'}]
+            self._measure_for_display(intrinsics, position, quaternion, rgb.shape[:2])
             return occupied_points(self.anchor, position[2])
         self.last_objects = []
         return np.empty((0, 3))
+
+
+    def _measure_for_display(self, intrinsics, position, quaternion, dimensions):
+        # Never change the conservative footprint used by the existing controller.
+        obj = self.last_objects[0]
+        try:
+            obj['size_fit'] = size_from_box(obj['bbox'], intrinsics, position, quaternion, dimensions)
+        except (ValueError, np.linalg.LinAlgError, FloatingPointError):
+            obj['size_fit'] = None
+
+
+def size_from_box(box, intrinsics, position, quaternion, dimensions):
+    """Experimental upright cylinder fit. Both diameter and height are unknown."""
+    from scipy.optimize import least_squares
+    box = np.asarray(box, dtype=float)
+    h, w = dimensions
+    if (not np.isfinite(box).all() or min(box) < 3 or box[2] > w-3 or box[3] > h-3
+            or min(box[2:] - box[:2]) < 6):
+        raise TruncatedDetection('A medição exige as quatro bordas visíveis')
+    fx, fy, cx, cy = intrinsics
+    origin, basis = camera_transform(position, quaternion)
+    ray = basis @ np.array([1., -(box[0]+box[2]-2*cx)/(2*fx), -(box[3]-cy)/fy])
+    if ray[2] >= -.03 or origin[2] <= .2:
+        raise ValueError('Contato com o piso indefinido')
+    z = -origin[2]/ray[2]
+    foot = z*ray[:2]
+    radius = (box[2]-box[0])*z/(2*fx)
+    if np.linalg.norm(foot) < .01:
+        raise ValueError('Contato na vertical da câmera')
+    center = origin[:2] + foot*(1+radius/np.linalg.norm(foot))
+    initial = [*center, radius, (box[3]-box[1])*z/fy]
+
+    def residual(params):
+        return cylinder_bbox(params[:2], intrinsics, position, quaternion,
+                             radius=params[2], height=params[3]) - box
+
+    fit = least_squares(residual, initial, bounds=([-np.inf, -np.inf, .01, .02], np.inf), max_nfev=50)
+    if not fit.success or max(abs(fit.fun)) > 3 or np.linalg.cond(fit.jac) > 1e4:
+        raise ValueError('Geometria mal condicionada')
+    x, y, radius, height = fit.x
+    return dict(center=[x, y], clearance_m=math.dist(origin[:2], (x, y))-radius,
+                diameter_m=2*radius, height_m=height)
+
+
+def time_to_contact(previous, current, dt):
+    """Remaining time for a static object under constant head-on approach."""
+    if not all(math.isfinite(v) and v > 0 for v in (previous, current, dt)):
+        raise ValueError('Distâncias e intervalo devem ser positivos e finitos')
+    closing = previous-current
+    return current*dt/closing if closing > 0 else None

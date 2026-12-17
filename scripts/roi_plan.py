@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import random
+import xml.etree.ElementTree as ET
 
 from coverage_plan import finite_coordinate, overlap_percent, positive_width
 
@@ -334,8 +335,33 @@ def plan_from_args(args, shape):
                         entry_from=(args.start_x, args.start_y))
 
 
+def polygon_area(polygon):
+    return abs(sum(cross(a, b) for a, b in edges(polygon))) / 2
+
+
+def gps_origin():
+    world = Path(__file__).resolve().parents[1] / 'simulation/worlds/tello_only.sdf'
+    origin = ET.parse(world).find('world/spherical_coordinates')
+    if origin.findtext('surface_model') != 'EARTH_WGS84' or float(origin.findtext('heading_deg')) != 0:
+        raise ValueError('GPS requer WGS84 com X leste e Y norte')
+    return tuple(float(origin.findtext(key)) for key in ('latitude_deg', 'longitude_deg', 'elevation'))
+
+
+def gps_point(x, y, z=0.):
+    """Local ENU tangent approximation for the meter-scale, flat Tello world."""
+    lat, lon, height = gps_origin()
+    phi = math.radians(lat)
+    eccentricity2 = 6.69437999014e-3
+    factor = 1 - eccentricity2 * math.sin(phi)**2
+    prime_vertical = 6378137 / math.sqrt(factor)
+    meridian = prime_vertical * (1 - eccentricity2) / factor
+    return {'latitude': round(lat + math.degrees(y / (meridian + height)), 9),
+            'longitude': round(lon + math.degrees(x / ((prime_vertical + height) * math.cos(phi))), 9),
+            'altura_m': z}
+
+
 def plan_summary(plan):
-    area = abs(sum(cross(a, b) for a, b in edges(plan.polygon))) / 2
+    area = polygon_area(plan.polygon)
     perimeter = sum(math.dist(a, b) for a, b in edges(plan.polygon))
     length = sum(math.dist(leg.start, leg.end) for leg in plan.legs)
     return (f'Área: {area:.2f} m² | perímetro: {perimeter:.2f} m | '

@@ -184,3 +184,122 @@ Para estudos de fluxo óptico, também será necessário revisar a taxa das câm
 e a sincronização com a IMU. Para eventos, será necessário acrescentar outro
 sensor. Os seis trabalhos justificam investigar essas famílias de métodos;
 não substituem validação no ambiente e hardware de destino.
+
+## Fluxo óptico e YOLO26n Depth no Tello EDU
+
+Revisão de 16 de dezembro de 2026. A pergunta experimental é se conseguimos
+medir a profundidade axial em metros sem conhecer o tamanho do objeto. O
+detector de pilar atual usa dimensões conhecidas. O GPS e a orientação permitem calcular a posição da
+câmera após aplicar o deslocamento de montagem, mas uma única coordenada do
+drone não informa a distância até o objeto.
+
+### Evidência publicada
+
+- [De Croon, Monocular distance estimation with optical flow maneuvers and efference copies (2016)](https://doi.org/10.1088/1748-3190/11/1/016004)
+  ([texto aberto](https://arxiv.org/abs/1506.01153)). Em simulação e com um
+  Parrot AR.Drone 2.0, o autor combina fluxo e comandos de controle para
+  estimar distância. A componente translacional do fluxo depende da razão
+  entre velocidade e distância. Sem conhecer a escala do movimento, fluxos
+  semelhantes podem corresponder a profundidades diferentes.
+- [Video Depth Estimation by Fusing Flow-to-Depth Proposals (2019)](https://arxiv.org/abs/1912.12874).
+  O estudo avalia em três conjuntos públicos a combinação de fluxo, refinamento
+  de pose e fusão de propostas de profundidade. Fundamenta testar consistência
+  temporal com poses conhecidas. O método aprendido do artigo difere da
+  triangulação esparsa testada abaixo.
+- [Dist-YOLO, Fast Object Detection with Distance Estimation (2022)](https://www.mdpi.com/2076-3417/12/3/1354).
+  Os autores estimam uma distância por objeto e relatam erro relativo médio
+  de 11% no KITTI, considerando oito classes e até 150 m. Esse resultado
+  pertence ao Dist-YOLO em cenas rodoviárias. Não mede o desempenho do
+  YOLO26n Depth em voo próximo ao solo.
+
+### YOLO26n Depth
+
+A [documentação técnica da Ultralytics](https://docs.ultralytics.com/tasks/depth)
+e o [anúncio do modelo](https://www.ultralytics.com/blog/ultralytics-yolo26-now-supports-monocular-depth-estimation)
+descrevem o checkpoint `yolo26n-depth.pt`. Uma imagem RGB produz um mapa
+denso em metros, acessível por `result.depth.data[y, x]`. O detector
+`yolo26n.pt` e os pesos locais do pilar executam outra tarefa.
+
+Para a variante nano a 768 pixels, a tabela do fabricante indica AbsRel
+0,109 e RMSE 0,414 m no NYU Depth V2. A avaliação usa transformações em
+tempo de teste e alinhamento logarítmico com a referência. O alinhamento
+pode ocultar erros de escala importantes no voo. Não encontrei validação
+independente específica desse checkpoint no Tello EDU. O peso não estava
+disponível localmente e não foi avaliado nesta rodada.
+
+### Experimento local de fluxo óptico
+
+A partir das [capturas da bancada](../docs/perception-evaluation.md),
+execute `python3 scripts/evaluate_rgb_depth.py --flow` com OpenCV e NumPy.
+São duas duplas sucessivas por cenário, com três vistas estacionárias.
+Usamos Lucas–Kanade piramidal, erro de ida e volta inferior a 1 pixel,
+triangulação com pose métrica do simulador, número de condição abaixo de
+100, profundidades positivas e resíduo espacial inferior a 3 cm. A referência
+axial do Gazebo entra somente no cálculo do erro nos pontos válidos.
+
+| Cenário | Cantos candidatos | Aceitos | Erro absoluto médio (m) |
+|---|---:|---:|---:|
+| Exterior | 512 | 0 | Indisponível |
+| Interior | 458 | 16 | 0,141 |
+| Parede | 334 | 18 | 1,436 |
+| Árvore | 431 | 33 | 0,285 |
+| Postes finos | 680 | 11 | 0,100 |
+| Pouca textura | 101 | 6 | 0,215 |
+| Pouca luz | 282 | 1 | 0,082 |
+| Luz forte | 455 | 15 | 0,149 |
+
+Apenas 100 de 3.253 candidatos passaram pelos filtros (3,07%). Os pontos
+podem estar no fundo ou no piso. A linha dos postes, por exemplo, não
+demonstra que um poste foi medido. O grande deslocamento entre vistas
+(aproximadamente 0,94 m e 0,92 m) limita a extrapolação para vídeo contínuo.
+Mesmo com poses conhecidas, este ensaio não justifica usar fluxo isolado
+para decidir avanço.
+
+### Próximo ensaio recomendado
+
+Comparar YOLO26n Depth bruto, fluxo e combinação dos dois em vídeo contínuo.
+Manter as mesmas poses e iluminação entre métodos. Separar testes com pose
+ideal daqueles com GPS a 10 Hz e orientação sincronizada, incluindo atraso
+e ruído. Verificar em planos conhecidos se a saída é axial ou radial antes
+de comparar. Medir erro absoluto, percentil 95 de superestimação, cobertura
+válida por obstáculo, obstáculos perdidos e latência. Registrar falhas em
+hover, rotação pura, pouca textura e oclusões. Não corrigir a escala com a
+referência dos quadros avaliados. Manter o controle atual até demonstrar
+ganho nos critérios da bancada.
+
+## Resultados da comparação e alternativas embarcadas
+
+A [comparação posterior em 24 pares de 10 cm](../docs/perception-evaluation.md#comparação-de-yolo26n-depth-fluxo-óptico-e-fusão)
+usou o [ONNX do YOLO26n Depth](https://github.com/ultralytics/assets/releases/tag/v8.4.0).
+A correção por fluxo reduziu o erro global, mas elevou o percentual de
+falhas nos pixels próximos à altura de voo. O ensaio ainda usa poses ideais.
+
+O [SDK 2.0 do Tello EDU](https://dl-cdn.ryzerobotics.com/downloads/Tello/Tello%20SDK%202.0%20User%20Guide.pdf)
+documenta comunicação por Wi-Fi, telemetria e vídeo para um dispositivo
+externo. Não encontramos uma API pública para carregar uma rede arbitrária
+no processador de fábrica. O fluxo interno de estabilização não equivale a
+uma câmera frontal de profundidade programável. A simulação de duas câmeras
+e GPS não implica disponibilidade desses dados no hardware original.
+
+- [Robust and Efficient Depth-based Obstacle Avoidance for Autonomous Miniaturized UAVs](https://arxiv.org/abs/2208.12624)
+  experimenta um sensor de tempo de voo (ToF) de 64 zonas em um Crazyflie
+  com placa própria. Para medir distância frontal com baixa carga computacional,
+  é o primeiro candidato a simular. Verificar campo de visão, luz ambiente,
+  superfícies refletivas e objetos mais finos que uma zona.
+- [FastDepth](https://arxiv.org/abs/1903.03273) avalia uma rede monocular leve
+  no Jetson TX2. É uma referência para comparar custo e precisão no processador
+  escolhido. O desempenho publicado depende do hardware.
+- [NanoFlowNet](https://arxiv.org/abs/2209.06918) explora fluxo mais denso
+  em hardware de borda para nanodrones. Continua sendo necessária uma escala
+  de movimento para obter distância métrica pela triangulação.
+- Para objetos de geometria conhecida, o detector e a projeção calibrada do
+  projeto continuam úteis. Em cenas abertas, máscaras de instância podem
+  reduzir a mistura de objeto e fundo ao agregar profundidade. Essa hipótese
+  ainda exige imagens anotadas e avaliação por classe.
+
+Antes de autorizar voo autônomo, medir a idade do quadro na decisão e o
+intervalo da exposição até a resposta física, incluindo transporte, filas,
+decodificação, cálculo e atuação. Registrar P95, P99, perdas e frenagem em
+bancada. Um processador a bordo pode reduzir o transporte, mas conserva tempo
+de exposição, inferência e atuação. Qualquer placa adicional exigiria
+validação de massa, energia, acesso à câmera e controle.

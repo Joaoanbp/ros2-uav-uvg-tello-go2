@@ -34,7 +34,12 @@ def add_coverage_arguments(parser):
                         help="Assumed cross-track ground footprint in meters, independent of altitude (default: 2)")
 
 
+SCENES = ('lying', 'seated', 'standing', 'occluded', 'tree', 'multiple', 'empty')
+
+
 def add_navigation_arguments(parser):
+    parser.add_argument('--victim-scene', choices=SCENES, default='lying')
+    parser.add_argument('--person-model', help='Optional YOLO person weights for downward RGB')
     def altitude(value):
         number = finite_coordinate(value)
         if number < .4:

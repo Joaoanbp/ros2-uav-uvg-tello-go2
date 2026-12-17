@@ -44,6 +44,9 @@ Exemplo: ./scripts/zigzag.sh --shape circle --altitude 1.6 --radius 5
 Padrão: YOLO + geometria de pilar conhecido, câmeras somente RGB.
 Cobertura adaptativa: acompanha solo observado e permite continuar em outra faixa.
 --coverage-mode fixed mantém a repetição do zigzag nominal.
+--victim-scene lying|seated|standing|occluded|tree|multiple|empty (padrão lying).
+Para standing use --altitude 2.5 ou maior. Para tree use --altitude 1.9 ou maior.
+--person-model ARQUIVO.pt usa YOLO no lugar do marcador de capacete.
 Para desenhar o perímetro no navegador, use ./scripts/zigzag.sh --draw.
 HELP
   exit 0

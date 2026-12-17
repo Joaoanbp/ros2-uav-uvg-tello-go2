@@ -7,11 +7,12 @@ from html import escape
 import json
 import math
 from pathlib import Path
+import threading
 import time
 
 from coverage_plan import (add_coverage_arguments, add_navigation_arguments,
                            coverage_lanes, finite_coordinate, rectangular_waypoints)
-from roi_plan import add_roi_arguments, apply_drawn_mission, plan_from_args, plan_summary
+from roi_plan import add_roi_arguments, apply_drawn_mission, gps_origin, gps_point, plan_from_args, plan_summary
 
 
 WORLD = "tello_only"
@@ -56,8 +57,46 @@ def move(node, start, end, yaw, speed=1.5, target_yaw=None):
     return target_yaw
 
 
+def save_gps(path, start, target=None):
+    # Project the first confirmed candidate onto the flat ground.
+    victim = gps_point(*target['position_xyz'][:2]) if target is not None else None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(json.dumps({'inicio_voo': start, 'vitima': victim},
+                                    indent=2, allow_nan=False) + '\n', encoding='utf-8')
+    temporary.replace(path)
+
+
+def takeoff_fix(node, position):
+    from gz.msgs10.navsat_pb2 import NavSat
+    from depth_navigation import message_prototypes
+
+    expected = gps_point(*position)
+    ground = gps_origin()[2]
+    ready = threading.Event()
+    start = {}
+
+    def receive(fix):
+        # Ignore samples from the spawn position queued before set_pose.
+        if (not ready.is_set() and abs(fix.latitude_deg - expected['latitude']) < 1e-7
+                and abs(fix.longitude_deg - expected['longitude']) < 1e-7
+                and abs(fix.altitude - ground - position[2]) < .01):
+            start.update(latitude=round(fix.latitude_deg, 9), longitude=round(fix.longitude_deg, 9),
+                         altura_m=round(fix.altitude - ground, 3))
+            ready.set()
+
+    prototypes = message_prototypes(NavSat)
+    node.subscribe(NavSat, '/tello/gps', receive)
+    try:
+        if not ready.wait(15):
+            raise RuntimeError('Sem leitura GPS na base de partida')
+        return start
+    finally:
+        node.unsubscribe('/tello/gps')
+
+
 def fly_waypoints(home, waypoints, altitude=1.6, *, depth_source=None, evaluation_dir=None,
-                  coverage_plan=None, coverage_mode='fixed'):
+                  coverage_plan=None, coverage_mode='fixed', gps_json=None, person_model=None):
     """Kinematic flight with image-driven avoidance during horizontal motion."""
     from gz.msgs10.pose_pb2 import Pose
     from gz.msgs10.world_control_pb2 import WorldControl
@@ -65,12 +104,19 @@ def fly_waypoints(home, waypoints, altitude=1.6, *, depth_source=None, evaluatio
     from depth_navigation import Navigator
     from perception_eval import EvaluationRecorder
 
+    if person_model:
+        from target_perception import PersonDetector
+        if not getattr(depth_source, 'geometry_mode', False):
+            raise ValueError('Detecção de pessoas requer a missão RGB com --depth-source yolo')
+        detector = PersonDetector(person_model)
     node = CommandNode()
     extent = [home, *[p[:2] for _, p in waypoints]]
     bounds = (min(p[0] for p in extent)-2, max(p[0] for p in extent)+2,
               min(p[1] for p in extent)-2, max(p[1] for p in extent)+2)
     recorder = EvaluationRecorder(evaluation_dir) if evaluation_dir else None
     navigator = Navigator(node, altitude, bounds, depth_source=depth_source, recorder=recorder)
+    if person_model:
+        navigator.target_tracker.detector = detector
     if coverage_plan is not None:
         navigator.set_target_roi(coverage_plan.polygon)
     adaptive = coverage_mode == 'adaptive' and coverage_plan is not None
@@ -87,6 +133,11 @@ def fly_waypoints(home, waypoints, altitude=1.6, *, depth_source=None, evaluatio
     print(f"Starting position: {position}", flush=True)
     time.sleep(0.5)
     try:
+        if gps_json is not None:
+            save_gps(gps_json, None)
+            start = takeoff_fix(node, position)
+            save_gps(gps_json, start)
+            navigator.on_target = lambda target: save_gps(gps_json, start, target)
         print(f'Takeoff: {(*home, altitude)}', flush=True)
         yaw = move(node, position, (*home, altitude), yaw)
         position = (*home, altitude)
@@ -185,10 +236,10 @@ def save_preview(path, plan, shape, home):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Zigzag: perímetro e cobertura no mundo tello_only.')
-    parser.add_argument('--shape', choices=('rectangle', 'circle', 'star', 'random', 'drawn'),
-                        default='rectangle',
-                        help='Formato da região da missão')
-    add_roi_arguments(parser)
+    add_roi_arguments(parser, include_shape=True)
+    parser.add_argument('--gps-json', type=Path,
+                        default=Path(__file__).resolve().parents[1] / 'artifacts/missao-gps.json',
+                        help='Salva partida e possível vítima durante o voo')
     add_coverage_arguments(parser)
     add_navigation_arguments(parser)
     parser.add_argument('--start-x', type=finite_coordinate, default=-7.0)
@@ -237,7 +288,7 @@ def main(argv=None):
     source = make_depth_source(args)
     fly_waypoints(home, waypoints, args.altitude,
                   depth_source=source, evaluation_dir=args.evaluation_dir,
-                  coverage_plan=plan, coverage_mode=args.coverage_mode)
+                  coverage_plan=plan, coverage_mode=args.coverage_mode, gps_json=args.gps_json, person_model=args.person_model)
 
 
 if __name__ == '__main__':
